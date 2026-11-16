@@ -1,5 +1,5 @@
-"""FastAPI app. Endpoint specs are coming later; they should call the functions in
-`app.messaging.service` inside a request-scoped session and commit once at the end."""
+"""FastAPI app. Endpoints are async and call the (sync) functions in `app.messaging.service` through
+`AsyncSession.run_sync`, then commit once. See app/api/deps.py for auth."""
 
 import logging
 
@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api import announcements, auth, tasks, users
 from app.config import get_settings
 from app.db import get_engine
 
@@ -23,6 +24,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth.router)
+app.include_router(tasks.router)
+app.include_router(announcements.router)
+app.include_router(users.router)
 
 
 @app.get("/healthz")

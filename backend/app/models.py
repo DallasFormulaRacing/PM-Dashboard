@@ -3,13 +3,15 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, Uuid
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, Uuid, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base, utcnow
 
 JsonType = JSON().with_variant(JSONB(), "postgresql")
+# TEXT[] on Postgres; JSON elsewhere so the SQLite-based tests can still create the tables.
+StrListType = JSON().with_variant(ARRAY(Text()), "postgresql")
 
 
 def _enum(cls: type[enum.Enum], name: str) -> Enum:
@@ -72,12 +74,22 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(200))
-    email: Mapped[str] = mapped_column(String(320), unique=True)
+    name: Mapped[str] = mapped_column(String(200))  # Discord display name for users who log in with Discord
+    email: Mapped[str | None] = mapped_column(String(320), unique=True)  # Discord login doesn't supply one
     avatar_url: Mapped[str | None] = mapped_column(Text)
-    discord_user_id: Mapped[str | None] = mapped_column(String(32), unique=True)
+    discord_user_id: Mapped[str | None] = mapped_column(String(32), unique=True)  # login matches on this
     discord_dm_channel_id: Mapped[str | None] = mapped_column(String(32))
+    discord_username: Mapped[str | None] = mapped_column(Text)
+    roles: Mapped[list[str] | None] = mapped_column(StrListType)
+    guilds: Mapped[list | None] = mapped_column(JsonType)
+    # default= is applied by Python on insert, server_default= by the database; having both means an ORM
+    # insert never leaves the attribute "unloaded" (which would trigger a lazy load, illegal in async code).
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now()
+    )
 
 
 class Task(Base):

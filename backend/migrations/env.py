@@ -15,7 +15,9 @@ target_metadata = Base.metadata
 
 
 def database_url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    # Alembic uses a sync engine, so ask for the sync form of DATABASE_URL (psycopg). A URL that says
+    # postgresql+asyncpg:// would otherwise fail here.
+    return config.get_main_option("sqlalchemy.url") or get_settings().sync_database_url
 
 
 def run_migrations_offline() -> None:

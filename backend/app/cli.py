@@ -65,7 +65,7 @@ def add_user(args) -> None:
 def list_users(args) -> None:
     with get_session_factory()() as session:
         for u in session.scalars(select(User).order_by(User.created_at)):
-            print(f"{u.email:28} {u.name:24} {'discord ' + u.discord_user_id if u.discord_user_id else 'not linked'}")
+            print(f"{u.email or '-':28} {u.name:24} {'discord ' + u.discord_user_id if u.discord_user_id else 'not linked'}")
 
 
 def announce(args) -> None:
@@ -123,7 +123,7 @@ def status(args) -> None:
     with get_session_factory()() as session:
         rows = session.scalars(select(OutboundMessage).order_by(OutboundMessage.created_at.desc()).limit(args.limit))
         for m in rows:
-            to = m.recipient.email if m.recipient else f"#{m.channel_purpose}"
+            to = (m.recipient.email or m.recipient.name) if m.recipient else f"#{m.channel_purpose}"
             how = (m.delivered_via.value if m.delivered_via else "") + (" (fallback)" if m.used_fallback else "")
             print(f"{m.created_at:%m-%d %H:%M:%S}  {m.kind.value:16} {to:24} {m.status.value:8} {how:22} "
                   f"{m.last_error or ''}")

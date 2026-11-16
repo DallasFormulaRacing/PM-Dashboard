@@ -16,7 +16,10 @@ architecture; this file covers running the code.
 | `app/worker/delivery.py` | Claim, send and record one message: DMs, webhook posts, fallback, edits, retries |
 | `app/worker/sweeper.py` | Beat job: re-queues missed, scheduled, retried or stuck rows |
 | `app/worker/tasks.py` | Celery tasks `discord.deliver` and `discord.sweep` |
-| `app/api/main.py` | FastAPI app; only `/healthz` until the endpoint specs arrive |
+| `app/api/main.py` | FastAPI app: `/healthz` plus the routers below |
+| `app/api/deps.py`, `schemas.py` | Auth dependencies (`get_current_user`, `require_admin`, `get_session`) and request/response bodies |
+| `app/api/tasks.py`, `announcements.py`, `users.py` | Async endpoints; they call `app/messaging/service.py` through `run_sync` and commit |
+| `app/api/auth.py`, `app/security.py`, `app/roles.py`, `app/crud.py` | Discord login redirect, JWTs, role check, user upsert |
 | `migrations/` | Alembic |
 | `deploy/` | systemd units, Caddyfile, deploy script for the VM |
 
@@ -70,12 +73,15 @@ The bot needs View Channel, Send Messages, Embed Links, Read Message History and
 Read Message History lets a retried webhook post check whether its earlier attempt went through.
 Manage Webhooks lets channel posts appear under the sender's name.
 
-## Wiring endpoints later
+## How endpoints call the service layer
 
-Each endpoint opens a session, calls the service function, and commits once:
+API endpoints are async (`AsyncSession`, asyncpg). The service functions are sync, so an endpoint
+runs them with `run_sync` and then commits once (the CLI and worker keep using the sync engine):
 
 ```python
-with get_session_factory()() as session:
-    task = service.create_task(session, creator=current_user, title=..., assignee=assignee)
-    session.commit()  # outbox rows are queued to Celery here
+task = await session.run_sync(lambda s: service.create_task(s, creator=admin, title=..., assignee=assignee))
+await session.commit()  # outbox rows are queued to Celery here
 ```
+
+`DATABASE_URL` may use any `postgresql://` driver form; the API swaps in asyncpg and the worker and
+alembic swap in psycopg (see `Settings.sync_database_url` / `async_database_url`).

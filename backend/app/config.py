@@ -2,6 +2,7 @@ from functools import lru_cache
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
@@ -16,6 +17,17 @@ class Settings(BaseSettings):
     discord_api_base: str = "https://discord.com/api/v10"
     discord_user_agent_url: str = "https://github.com/pm-dashboard"
     discord_timeout_seconds: float = 10.0
+
+    # Login (DFR OAuth) and API tokens. Empty defaults so the worker and tests can build Settings
+    # without them; security.py refuses to sign or verify a token while JWT_SECRET is empty.
+    # Field names are upper-case on purpose: auth.py reads settings.DFR_*, and env lookup is case-insensitive.
+    jwt_secret: SecretStr = SecretStr("")
+    DFR_AUTH_URL: str = ""
+    DFR_TOKEN_URL: str = ""
+    DFR_USERINFO_URL: str = ""
+    DFR_CLIENT_ID: str = ""
+    DFR_CLIENT_SECRET: SecretStr = SecretStr("")
+    DFR_REDIRECT_URI: str = ""
 
     frontend_base_url: str = "http://localhost:5173"
     frontend_origins: list[str] = ["http://localhost:5173"]
@@ -36,6 +48,23 @@ class Settings(BaseSettings):
 
     # Long-note handling. Summaries are design-only for now: no LLM is called.
     summary_threshold_chars: int = 1500
+
+    # One DATABASE_URL serves both engines: the API's async engine (asyncpg) and the sync one used by
+    # the worker, the CLI and alembic (psycopg). Whatever driver the URL names is swapped as needed.
+    @property
+    def sync_database_url(self) -> str:
+        return _with_driver(self.database_url, "postgresql+psycopg")
+
+    @property
+    def async_database_url(self) -> str:
+        return _with_driver(self.database_url, "postgresql+asyncpg")
+
+
+def _with_driver(url: str, driver: str) -> str:
+    parsed = make_url(url)
+    if not parsed.drivername.startswith("postgres"):
+        return url  # e.g. sqlite in tests: leave alone
+    return parsed.set(drivername=driver).render_as_string(hide_password=False)
 
 
 @lru_cache
