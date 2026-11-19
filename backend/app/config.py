@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     DFR_CLIENT_ID: str = ""
     DFR_CLIENT_SECRET: SecretStr = SecretStr("")
     DFR_REDIRECT_URI: str = ""
+    # Full URL of the frontend page that receives our token after login (see auth.py /auth/callback).
+    # Empty by default so the worker and tests start; the callback answers 500 until it is set.
+    FRONTEND_LOGIN_REDIRECT_URL: str = ""
 
     frontend_base_url: str = "http://localhost:5173"
     frontend_origins: list[str] = ["http://localhost:5173"]

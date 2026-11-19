@@ -14,6 +14,9 @@ from app.worker.delivery import Deliverer
 
 DISCORD = "https://discord.test/api"
 
+# Never let tests read a developer's real backend/.env (get_settings() runs at import time in app/api/*.py).
+Settings.model_config["env_file"] = None
+
 
 @pytest.fixture
 def settings() -> Settings:
