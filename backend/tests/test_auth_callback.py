@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.api import auth
-from app.api.deps import get_session
 from app.config import get_settings
+from app.db import get_db
 
 TOKEN_URL = "https://dfr.test/oauth/token"
 USERINFO_URL = "https://dfr.test/userinfo"
@@ -82,7 +82,7 @@ def env(monkeypatch):
 
     app = FastAPI()
     app.include_router(auth.router)
-    app.dependency_overrides[get_session] = lambda: object()  # the fake upsert never touches the session
+    app.dependency_overrides[get_db] = lambda: object()  # the fake upsert never touches the session
 
     with respx.mock(assert_all_called=False) as dfr, TestClient(app) as client:
         dfr.post(TOKEN_URL).respond(json={"access_token": "dfr-access-token", "token_type": "Bearer"})

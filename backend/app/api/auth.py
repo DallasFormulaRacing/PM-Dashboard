@@ -8,8 +8,8 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
-from app.api.deps import get_session
 from app.config import get_settings
+from app.db import get_db
 from app.roles import is_admin_from_roles
 from app.security import create_access_token
 
@@ -46,7 +46,7 @@ def login():
 async def callback(
     code: str | None = None,
     state: str | None = None,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_db),
 ):
     # 1. State check. Removing it makes it single-use, even if the rest of this request fails.
     if not state or state not in valid_states:

@@ -9,6 +9,7 @@ architecture; this file covers running the code.
 | --- | --- |
 | `app/models.py` | Tables: users, tasks, announcements, discord_channels, outbound_messages (the outbox) |
 | `app/messaging/service.py` | What endpoints call: `post_announcement`, `create_task`, `assign_task`, `task_changed` |
+| `app/messaging/async_service.py` | The same four functions taking an `AsyncSession`, for async endpoints |
 | `app/messaging/outbox.py` | Writes outbox rows; queues them only after the transaction commits |
 | `app/messaging/payloads.py` | Discord embed builders and limit checks |
 | `app/messaging/condense.py` | Long-note handling; `Summarizer` hook for future LLM summaries (truncates for now) |
@@ -17,8 +18,8 @@ architecture; this file covers running the code.
 | `app/worker/sweeper.py` | Beat job: re-queues missed, scheduled, retried or stuck rows |
 | `app/worker/tasks.py` | Celery tasks `discord.deliver` and `discord.sweep` |
 | `app/api/main.py` | FastAPI app: `/healthz` plus the routers below |
-| `app/api/deps.py`, `schemas.py` | Auth dependencies (`get_current_user`, `require_admin`, `get_session`) and request/response bodies |
-| `app/api/tasks.py`, `announcements.py`, `users.py` | Async endpoints; they call `app/messaging/service.py` through `run_sync` and commit |
+| `app/api/deps.py`, `schemas.py` | Auth dependencies (`get_current_user`, `require_admin`; the session comes from `get_db` in `app/db.py`) and request/response bodies |
+| `app/api/tasks.py`, `announcements.py`, `users.py` | Async endpoints; they call `app/messaging/async_service.py` and commit |
 | `app/api/auth.py`, `app/security.py`, `app/roles.py`, `app/crud.py` | Discord login redirect, JWTs, role check, user upsert |
 | `migrations/` | Alembic |
 | `deploy/` | systemd units, Caddyfile, deploy script for the VM |
@@ -75,13 +76,18 @@ Manage Webhooks lets channel posts appear under the sender's name.
 
 ## How endpoints call the service layer
 
-API endpoints are async (`AsyncSession`, asyncpg). The service functions are sync, so an endpoint
-runs them with `run_sync` and then commits once (the CLI and worker keep using the sync engine):
+Endpoints are async. Each one takes a request-scoped `AsyncSession` from `get_db`, calls the
+matching function in `app/messaging/async_service.py`, and commits once:
 
 ```python
-task = await session.run_sync(lambda s: service.create_task(s, creator=admin, title=..., assignee=assignee))
-await session.commit()  # outbox rows are queued to Celery here
+@router.post("/tasks")
+async def create(body: TaskIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    task = await async_service.create_task(db, creator=user, title=body.title, assignee=...)
+    await db.commit()  # outbox rows are queued to Celery here
+    return task
 ```
 
-`DATABASE_URL` may use any `postgresql://` driver form; the API swaps in asyncpg and the worker and
-alembic swap in psycopg (see `Settings.sync_database_url` / `async_database_url`).
+The worker, beat and `app.cli` stay on the sync engine and call `app/messaging/service.py` directly.
+
+`DATABASE_URL` may use any `postgresql://` driver form; the API's async engine swaps in asyncpg and
+the worker, CLI and alembic swap in psycopg (see `Settings.sync_database_url` / `async_database_url`).

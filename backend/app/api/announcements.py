@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_session, require_admin
+from app.api.deps import require_admin
 from app.api.schemas import AnnouncementCreate, AnnouncementOut
-from app.messaging import service
+from app.db import get_db
+from app.messaging import async_service
 from app.messaging.payloads import PayloadTooLarge
 from app.models import Announcement, User
 
@@ -14,18 +15,16 @@ router = APIRouter(prefix="/announcements", tags=["announcements"])
 async def create_announcement(
     body: AnnouncementCreate,
     admin: User = Depends(require_admin),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_db),
 ) -> Announcement:
     try:
-        announcement = await session.run_sync(
-            lambda s: service.post_announcement(
-                s,
-                author=admin,
-                title=body.title,
-                body=body.body,
-                channel_purpose=body.channel_purpose,
-                scheduled_for=body.scheduled_for,
-            )
+        announcement = await async_service.post_announcement(
+            session,
+            author=admin,
+            title=body.title,
+            body=body.body,
+            channel_purpose=body.channel_purpose,
+            scheduled_for=body.scheduled_for,
         )
     except PayloadTooLarge as exc:
         await session.rollback()

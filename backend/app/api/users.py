@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_session, require_admin
+from app.api.deps import require_admin
 from app.api.schemas import DiscordLink, UserOut
+from app.db import get_db
 from app.models import User
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -16,7 +17,7 @@ async def link_discord(
     user_id: uuid.UUID,
     body: DiscordLink,
     admin: User = Depends(require_admin),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_db),
 ) -> User:
     user = await session.get(User, user_id)
     if user is None:

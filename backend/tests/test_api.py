@@ -9,10 +9,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_session
 from app.api.main import app
 from app.config import get_settings
-from app.db import Base, make_async_session_factory
+from app.db import Base, get_db, make_async_session_factory
 from app.models import MessageKind, OutboundMessage, Task, User
 from app.security import create_access_token
 
@@ -42,7 +41,7 @@ def api(tmp_path, monkeypatch, dispatched):
         async with factory() as session:
             yield session
 
-    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_db] = override_session
     with TestClient(app) as client:
         client.ids = ids
         client.sync_engine = sync_engine
