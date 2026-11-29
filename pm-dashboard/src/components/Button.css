@@ -1,0 +1,28 @@
+
+.button {
+    background-color: transparent;
+    color: var(--white);
+    border: none;
+    font-size: 2vw;
+    transition: color 0.3s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-family: 'Montserrat', sans-serif;
+    font-weight: 700;
+}
+
+.button-icon {
+    display: inline-flex;
+}
+
+.button-text {
+    display: inline-flex;
+    font-size: 1.3vw;
+}
+
+.button:hover {
+    color: var(--light-gray);
+    transition: color 0.3s ease;
+}

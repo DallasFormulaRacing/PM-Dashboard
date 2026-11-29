@@ -1,1 +1,56 @@
 /* css specifically for the App component */
+
+:root {
+    --white: #f7f7f7;
+    --light-gray: #a3a2a0;     
+    --dark-gray: #21201e;
+    --orange: #e87500;
+    --green: #154734;
+}
+
+/* for the whole page */
+body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background-color: var(--gray);
+}
+
+/* for links */
+a {
+    text-decoration: none;
+    color: var(--white);
+    font-size: 1.5vw;
+    margin: 10px 0;
+    font-family: 'Martel Sans', sans-serif;
+    font-weight: 700;
+    transition: color 0.3s ease;
+}
+
+a:hover {
+    color: var(--light-gray);
+    transition: color 0.3s ease;
+}
+
+/* design overall app page structure look */
+.app-container {
+    display: flex;
+    flex-direction: row;
+    background-color: green;
+    height: 100%;
+    gap: 20px;
+    min-height: 100vh;
+}
+
+/* design sidebar container */
+.sidebar-container {
+    height: 100%;
+    background-color: var(--dark-gray);
+}
+
+/* design content container */
+.content-container {
+    flex: 1;
+    border: 1px solid black;
+}

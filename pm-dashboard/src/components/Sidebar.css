@@ -1,0 +1,91 @@
+/* sidebar box */
+.sidebar {
+    display: flex;
+    flex-direction: column;
+    background-color: var(--dark-gray);
+    min-height: 100vh;
+    text-align: center;
+    transition: width 1s ease;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    transition: width 0.6s ease;
+    --sidebar-gutter: clamp(1rem, 2vw, 1.5rem);
+    width: clamp(14rem, 22vw, 22rem);
+    padding: 5px var(--sidebar-gutter);
+}
+
+.sidebar > .sidebar-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 150ms ease 0.3s, visibility 0s linear 0s;
+}
+
+.sidebar-collapsed {
+    width: 60px;
+    padding: 0;
+}
+
+.sidebar-collapsed > .sidebar-content {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0s ease, visibility 0s linear 100ms;
+}
+
+/* user info */
+.user-info {
+    font-size: clamp(2rem, 3.5vw, 3.5rem);
+    font-family: 'Racing Sans One', cursive;
+    overflow-wrap: anywhere;
+    color: var(--orange);
+}
+
+/* horizontal divider */
+hr {
+    color: var(--light-gray);
+    width: 80%;
+}
+
+.links {
+    display: flex;
+    flex-direction: column;
+    margin-top: 20px;
+}
+
+#sign-out-button {
+    margin-top: auto;
+    background-color: var(--orange);
+    margin-left: calc(0px - var(--sidebar-gutter));
+    padding: 10px var(--sidebar-gutter);
+    width: calc(100% + var(--sidebar-gutter) + var(--sidebar-gutter));
+    box-sizing: border-box;
+    transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+#sign-out-button:hover {
+    background-color: transparent;
+    color: var(--orange);
+    transition: none;
+    transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+#toggle-button {
+    margin-top: 10px;
+    margin-right: 10px;
+    align-self: flex-end;
+}
+
+.sidebar.sidebar-collapsed > #toggle-button {
+    align-self: stretch;
+    flex: 1;
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+    align-items: flex-start;
+    justify-content: flex-end;
+    padding: 10px 10px 0 0;
+}
