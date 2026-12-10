@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.connectors.notion_properties import RECORD_KINDS
 from app.domain.chunks import ChunkReference, DocumentChunk
 from app.domain.documents import DocumentSection, NormalizedDocument
-from app.ingestion.notion_markdown import MarkdownExtractionError, markdown_blocks
+from app.ingestion.notion_markdown import (
+    MarkdownExtractionError,
+    markdown_blocks,
+    markdown_list_items,
+)
 
 
 class ChunkingConfig(BaseModel):
@@ -178,7 +182,10 @@ class DocumentChunker:
                 text = block.text.strip("\n")
                 if not text:
                     continue
-                if fits(text, self.config.max_tokens):
+                limit = (
+                    self.config.target_tokens if block.kind == "list" else self.config.max_tokens
+                )
+                if fits(text, limit):
                     combined = "\n\n".join([*pending, text])
                     if pending and not fits(combined, self.config.target_tokens):
                         flush()
@@ -190,6 +197,9 @@ class DocumentChunker:
                         emit(prefix + render(section, part), [index])
                 elif block.kind == "table":
                     for part in self._split_table(text, prefix + heading):
+                        emit(prefix + render(section, part), [index])
+                elif block.kind == "list":
+                    for part in self._split_list(text, prefix + heading):
                         emit(prefix + render(section, part), [index])
                 else:
                     raise ChunkingError(
@@ -246,6 +256,28 @@ class DocumentChunker:
                     suffix_start += 1
             start += max(1, suffix_start)
         return pieces
+
+    def _split_list(self, text: str, prefix: str) -> list[str]:
+        parsed_items = markdown_list_items(text)
+        item_lines = [line for item, _ in parsed_items for line in item.splitlines() if line.strip()]
+        if item_lines != [line for line in text.splitlines() if line.strip()]:
+            raise ChunkingError("List item boundaries do not cover the Markdown list")
+        parts: list[str] = []
+        items: list[str] = []
+        for item, structured in parsed_items:
+            candidate = "\n".join([*items, item]).rstrip()
+            if items and self.count_tokens(prefix + candidate) > self.config.target_tokens:
+                parts.append("\n".join(items))
+                items.clear()
+            if self.count_tokens(prefix + item.rstrip()) <= self.config.max_tokens:
+                items.append(item)
+            elif structured:
+                raise ChunkingError("Structured list item exceeds max_tokens")
+            else:
+                parts.extend(self._split_prose(item.rstrip(), prefix))
+        if items:
+            parts.append("\n".join(items))
+        return parts
 
     def _split_table(self, text: str, prefix: str) -> list[str]:
         if text.lstrip().startswith("<table"):

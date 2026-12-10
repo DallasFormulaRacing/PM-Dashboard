@@ -122,7 +122,8 @@ corresponding default list. Normalized metadata includes `record_status` and
 which use the `implicit_active` lifecycle policy. Status and select schemas
 produce server-side query filters using the source policy kind or the schema's
 title-property name. The connector checks eligibility again on the fresh page.
-A row missing a schema-declared property raises an error.
+An empty title is excluded as `untitled` before the connector fetches Markdown.
+A missing title property or other schema-declared property raises an error.
 
 Selected facts are stored under `metadata.properties` and rendered into a
 `Record properties` section, so property-only records can be searched later.
@@ -195,7 +196,12 @@ its version are recorded under `metadata.notion_cleanup`. Set
 `[Attachment not extracted: <name>]` markers for file and media blocks. Cleanup
 metadata records the count and names. Each marker also has an
 `attachment_not_extracted` entry in `metadata.extraction_warnings`. Attachment
-URLs and query strings are omitted from these markers and warnings.
+URLs and query strings are omitted from these markers and warnings. The same
+policy replaces unsupported embeds with recognized types such as Drive and
+Figma with markers like `[Embedded drive not extracted]`. Cleanup metadata
+records the embed count and types, and each embed adds an `embed_not_extracted`
+warning with its type. Embed URLs are omitted. Empty PDF template blocks such
+as `<pdf src=""></pdf>` are removed without warnings under either policy.
 
 `DocumentSection` now has optional `section_reference` and a `kind` distinguishing
 body content from generated property evidence. `markdown:lines:start-end` refers
@@ -227,9 +233,11 @@ notes, projects, and technical documents retain heading boundaries. Long prose
 is split at natural boundaries where possible, then at Unicode character
 boundaries. Overlap never crosses sections or source pages. Long pipe tables
 and native Notion XML tables are split between complete rows, repeating actual
-headers. Lists, code, callouts, toggles, property records, and single table rows
-that cannot fit raise `ChunkingError`; the caller receives no partial chunk list.
-This conservative limit is an explicit review case, not silent truncation.
+headers. Long Markdown lists are packed to the target between top-level items,
+preserving their original numbers, nested children, and continuation lines.
+A single plain-text item that exceeds the maximum uses prose splitting. An
+oversized item with nested structure, code block, callout, toggle, property
+record, or single table row raises `ChunkingError`.
 
 Hashes are deterministic for source identity, evidence, references, configuration,
 and strategy version. They are preparation for later indexing, not a persistence
@@ -256,8 +264,9 @@ python -m pytest tests/unit tests/e2e
 
 Omit `--chunks-only` to see the normalized sections and cleanup counts beside the
 chunks. All examples use mock HTTP responses and synthetic content. File and media
-attachments raise an extraction error by default. Unresolved unknown blocks and
-unbalanced containers raise errors regardless of attachment policy. Attachment
+attachments and unsupported embeds raise an extraction error by default.
+Unknown blocks outside the recognized embed types, failed subtree recovery,
+and unbalanced containers raise errors regardless of attachment policy. Attachment
 text and OCR extraction require a separate ingestion path.
 Live validation is checkpoint 3, following user review of this checkpoint.
 

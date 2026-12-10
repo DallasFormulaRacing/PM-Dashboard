@@ -24,8 +24,14 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 EMPTY_ITEM = re.compile(r"\s*(?:[-+*]|\d+[.)])\s*(?:\[[ xX]\])?\s*")
 EMPTY_BLOCK = re.compile(r"<(?:p|empty-block)\s*/>")
 EMPTY_MEDIA = re.compile(r"<(?:pdf|img|image|audio|video|file|embed)\s*/>", re.IGNORECASE)
+EMPTY_PDF = re.compile(r"""<pdf\s+src\s*=\s*(?:""|'')\s*>\s*</pdf\s*>""", re.IGNORECASE)
 MEDIA_TAG = re.compile(r"<(/?)(pdf|img|image|audio|video|file|embed)(?=[\s/>])", re.IGNORECASE)
 UNKNOWN = re.compile(r"<unknown\b", re.IGNORECASE)
+EMBED_NAMES = frozenset({
+    "drive", "figma", "embed", "bookmark", "link_preview", "google_drive", "github",
+    "miro", "loom", "youtube", "video", "audio", "file", "pdf", "image",
+})
+LIST_TOKENS = {"bullet_list_open", "ordered_list_open"}
 MEDIA = re.compile(
     r"<(?:pdf|image|audio|video|file|embed)\b[^>]*(?:src|source)=|!\[[^\]]*\]\(|<img\b",
     re.IGNORECASE,
@@ -61,6 +67,7 @@ class MarkdownCleanupResult:
     removed_empty_items: int
     removed_empty_blocks: int
     unextracted_attachment_names: tuple[str, ...] = ()
+    unextracted_embed_names: tuple[str, ...] = ()
 
     def metadata(self) -> dict[str, str | int | list[str]]:
         return {
@@ -70,7 +77,19 @@ class MarkdownCleanupResult:
             "removed_empty_blocks": self.removed_empty_blocks,
             "unextracted_attachment_count": len(self.unextracted_attachment_names),
             "unextracted_attachment_names": list(self.unextracted_attachment_names),
+            "unextracted_embed_count": len(self.unextracted_embed_names),
+            "unextracted_embed_names": list(self.unextracted_embed_names),
         }
+
+    def extraction_warnings(self) -> list[dict[str, str]]:
+        return [
+            {"kind": kind, "name": name}
+            for kind, names in (
+                ("attachment_not_extracted", self.unextracted_attachment_names),
+                ("embed_not_extracted", self.unextracted_embed_names),
+            )
+            for name in names
+        ]
 
 
 def _track_span(rule: Callable[[StateInline, bool], bool]) -> Callable[[StateInline, bool], bool]:
@@ -103,11 +122,15 @@ def _attachment_name(value: str) -> str:
     return " ".join(name.split())
 
 
-def _tag_attachment_name(tag: str, name_end: int) -> str:
-    attributes = {
+def _tag_attributes(attributes: str) -> dict[str, str]:
+    return {
         name.casefold(): double or single or bare
-        for name, double, single, bare in HTML_ATTRIBUTE.findall(tag[name_end:])
+        for name, double, single, bare in HTML_ATTRIBUTE.findall(attributes)
     }
+
+
+def _tag_attachment_name(tag: str, name_end: int) -> str:
+    attributes = _tag_attributes(tag[name_end:])
     for field in ("filename", "name", "file-name", "src", "source", "url", "href"):
         name = _attachment_name(attributes.get(field, ""))
         if name:
@@ -116,12 +139,19 @@ def _tag_attachment_name(tag: str, name_end: int) -> str:
 
 
 def _replace_attachments(
-    text: str, *, allow: bool, separate_lines: bool,
-) -> tuple[str, list[str]]:
+    text: str,
+    *,
+    allow: bool,
+    separate_lines: bool,
+    attachment_names: list[str],
+    embed_names: list[str],
+) -> tuple[str, int, bool]:
     # Inline parsing ignores escapes and code spans while keeping exact replacement offsets.
     tokens = MEDIA_PARSER.parseInline(text)[0].children or []
     spans: dict[int, tuple[int, str | None]] = {}
+    embeds: dict[int, tuple[int, str]] = {}
     unclosed: dict[str, list[int]] = {}
+    removed_pdfs = 0
     for token in tokens:
         if token.type == "image":
             start, end = token.meta["source_span"]
@@ -129,17 +159,27 @@ def _replace_attachments(
             continue
         if token.type != "html_inline":
             continue
-        if UNKNOWN.match(token.content):
+        start, end = token.meta["source_span"]
+        unknown = UNKNOWN.match(token.content)
+        if unknown:
+            if allow and token.content.endswith("/>"):
+                alt = _tag_attributes(token.content[unknown.end():-2]).get("alt", "").casefold()
+                if alt in EMBED_NAMES and re.match(r"\s", token.content[unknown.end():]):
+                    embeds[start] = (end, alt)
+                    continue
             raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
         match = MEDIA_TAG.match(token.content)
         if not match:
             continue
-        start, end = token.meta["source_span"]
         closing, tag = match[1], match[2].casefold()
         if closing:
             if unclosed.get(tag):
                 opening = unclosed[tag].pop()
-                spans[opening] = (end, spans[opening][1])
+                name = spans[opening][1]
+                if EMPTY_PDF.fullmatch(text[opening:end]):
+                    removed_pdfs += 1
+                    name = None
+                spans[opening] = (end, name)
         elif EMPTY_MEDIA.fullmatch(token.content):
             spans[start] = (end, None)
         else:
@@ -148,26 +188,39 @@ def _replace_attachments(
                 unclosed.setdefault(tag, []).append(start)
 
     parts: list[str] = []
-    names: list[str] = []
     cursor = 0
-    for start, (end, name) in sorted(spans.items()):
+    # Only source text counts as evidence when the generated markers are all that remain.
+    has_evidence = False
+    # Check raw text too, including input that the inline parser did not tokenize as HTML.
+    unknown_starts = {match.start() for match in UNKNOWN.finditer(text)}
+    if unknown_starts.difference(embeds):
+        raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
+    for start, (end, name) in sorted((spans | embeds).items()):
         if start < cursor:
             continue
-        parts.append(text[cursor:start])
+        original = text[cursor:start]
+        parts.append(original)
+        has_evidence = has_evidence or bool(original.strip())
         if name is not None:
-            if not allow:
+            if start in embeds:
+                embed_names.append(name)
+                parts.append(f"[Embedded {name} not extracted]")
+            elif not allow:
                 raise MarkdownExtractionError(ATTACHMENT_ERROR)
-            names.append(name)
-            marker = f"[Attachment not extracted: {name}]"
-            parts.append(f"\n{marker}\n" if separate_lines else marker)
+            else:
+                attachment_names.append(name)
+                marker = f"[Attachment not extracted: {name}]"
+                parts.append(f"\n{marker}\n" if separate_lines else marker)
         cursor = end
-    parts.append(text[cursor:])
+    tail = text[cursor:]
+    parts.append(tail)
+    has_evidence = has_evidence or bool(tail.strip())
     remaining = "".join(parts)
     if UNKNOWN.search(remaining):
         raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
     if MEDIA.search(remaining):
         raise MarkdownExtractionError(ATTACHMENT_ERROR)
-    return remaining, names
+    return remaining, removed_pdfs, has_evidence
 
 
 def _flatten_layout(lines: list[str]) -> list[str]:
@@ -221,6 +274,11 @@ def markdown_blocks(text: str) -> list[MarkdownBlock]:
         if token.type in {"fence", "code_block"} and token.map
         for index in range(*token.map)
     }
+    list_ranges = [
+        token.map
+        for token in initial_tokens
+        if token.type in LIST_TOKENS and token.level == 0 and token.map
+    ]
     protected: list[tuple[int, int]] = []
     index = 0
     while index < len(lines):
@@ -251,7 +309,9 @@ def markdown_blocks(text: str) -> list[MarkdownBlock]:
                 break
         if depth:
             raise MarkdownExtractionError(f"Unclosed Notion {tag} container")
-        protected.append((start, index))
+        # CommonMark can lazily continue only the start of a container into a list.
+        if not any(first <= start and index <= last for first, last in list_ranges):
+            protected.append((start, index))
 
     blocks: list[MarkdownBlock] = []
 
@@ -273,6 +333,8 @@ def markdown_blocks(text: str) -> list[MarkdownBlock]:
             kind = {
                 "heading_open": "heading",
                 "paragraph_open": "prose",
+                "bullet_list_open": "list",
+                "ordered_list_open": "list",
                 "table_open": "table",
                 "fence": "code",
                 "code_block": "code",
@@ -306,6 +368,29 @@ def markdown_blocks(text: str) -> list[MarkdownBlock]:
     return blocks
 
 
+def markdown_list_items(text: str) -> list[tuple[str, bool]]:
+    """Return source text and whether each top-level item contains block structure."""
+
+    lines = text.splitlines()
+    items: list[tuple[str, bool]] = []
+    start = end = 0
+    structured = False
+    for token in PARSER.parse(text):
+        if token.type == "list_item_open" and token.level == 1 and token.map:
+            start, end = token.map
+            structured = False
+        elif token.type == "list_item_close" and token.level == 1:
+            items.append(("\n".join(lines[start:end]), structured))
+        elif (
+            token.level == 2 and token.type not in {"paragraph_open", "paragraph_close"}
+        ) or (
+            token.type == "inline"
+            and any(PROTECTED.match(line) for line in token.content.splitlines())
+        ):
+            structured = True
+    return items
+
+
 def _remove_empty_items(text: str) -> tuple[str, int]:
     lines = text.splitlines()
     count = 0
@@ -332,12 +417,27 @@ def clean_notion_markdown(
     sections: list[DocumentSection] = []
     headings: dict[int, str] = {}
     body: list[str] = []
+    section_has_evidence = False
     first_line = last_line = 0
     removed_placeholders = removed_items = removed_blocks = 0
     attachment_names: list[str] = []
+    embed_names: list[str] = []
+
+    def replace_attachments(text: str, *, separate_lines: bool) -> tuple[str, bool]:
+        nonlocal removed_blocks
+        remaining, removed_pdfs, has_evidence = _replace_attachments(
+            text,
+            allow=allow_unextracted_attachments,
+            separate_lines=separate_lines,
+            attachment_names=attachment_names,
+            embed_names=embed_names,
+        )
+        removed_blocks += removed_pdfs
+        return remaining, has_evidence
 
     def flush() -> None:
-        if body:
+        nonlocal section_has_evidence
+        if section_has_evidence:
             sections.append(
                 DocumentSection(
                     text="\n\n".join(body),
@@ -346,14 +446,12 @@ def clean_notion_markdown(
                 )
             )
         body.clear()
+        section_has_evidence = False
 
     for block in markdown_blocks("\n".join(lines)):
         if block.kind == "heading":
             flush()
-            heading, names = _replace_attachments(
-                block.heading, allow=allow_unextracted_attachments, separate_lines=False,
-            )
-            attachment_names.extend(names)
+            heading, _ = replace_attachments(block.heading, separate_lines=False)
             headings = {
                 level: title for level, title in headings.items() if level < block.heading_level
             }
@@ -364,16 +462,12 @@ def clean_notion_markdown(
             removed_blocks += 1
             continue
         text = block.text
+        has_evidence = True
         if block.kind != "code":
             if EMPTY_BLOCK.fullmatch(text.strip()) or EMPTY_MEDIA.fullmatch(text.strip()):
                 removed_blocks += 1
                 continue
-            text, names = _replace_attachments(
-                text,
-                allow=allow_unextracted_attachments,
-                separate_lines=block.kind == "prose",
-            )
-            attachment_names.extend(names)
+            text, has_evidence = replace_attachments(text, separate_lines=block.kind == "prose")
             if (
                 block.kind == "prose"
                 and remove_template_placeholders
@@ -381,7 +475,7 @@ def clean_notion_markdown(
             ):
                 removed_placeholders += 1
                 continue
-            if block.kind == "structured" and re.match(r"\s*(?:[-+*]|\d+[.)])\s", text):
+            if block.kind == "list":
                 text, removed = _remove_empty_items(text)
                 removed_items += removed
         if not text.strip():
@@ -390,8 +484,9 @@ def clean_notion_markdown(
             first_line = block.start
         last_line = block.end
         body.append(text.strip("\n"))
+        section_has_evidence = section_has_evidence or has_evidence
     flush()
     return MarkdownCleanupResult(
         tuple(sections), removed_placeholders, removed_items, removed_blocks,
-        tuple(attachment_names),
+        tuple(attachment_names), tuple(embed_names),
     )

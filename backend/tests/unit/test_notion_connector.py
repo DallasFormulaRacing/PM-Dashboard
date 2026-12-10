@@ -65,6 +65,7 @@ def test_approved_page_normalizes_to_saved_fixture() -> None:
     snapshot["metadata"].update(record_status=None, record_state=None, extraction_warnings=[])
     snapshot["metadata"]["notion_cleanup"].update(
         unextracted_attachment_count=0, unextracted_attachment_names=[],
+        unextracted_embed_count=0, unextracted_embed_names=[],
     )
     expected = NormalizedDocument.model_validate(snapshot)
     observed_requests: list[httpx.Request] = []

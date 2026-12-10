@@ -2,7 +2,11 @@
 
 import pytest
 
-from app.ingestion.notion_markdown import MarkdownExtractionError, clean_notion_markdown
+from app.ingestion.notion_markdown import (
+    MarkdownExtractionError,
+    clean_notion_markdown,
+    markdown_blocks,
+)
 
 
 def test_template_cleanup_keeps_checklists_with_meaningful_children() -> None:
@@ -54,6 +58,18 @@ def test_container_close_tag_inside_code_does_not_end_container() -> None:
     result = clean_notion_markdown(text)
     assert len(result.sections) == 1
     assert result.sections[0].text == text
+
+
+@pytest.mark.parametrize("tag", ["callout", "synced_block"])
+def test_container_after_list_without_blank_line_stays_intact(tag: str) -> None:
+    container = f"<{tag}>\nInside\n\nSecond\n</{tag}>"
+    markdown = f"- Item one\n{container}"
+    assert [(block.kind, block.text) for block in markdown_blocks(markdown)] == [
+        ("list", "- Item one"),
+        ("structured", container),
+    ]
+    result = clean_notion_markdown(markdown)
+    assert result.sections[0].text == f"- Item one\n\n{container}"
 
 
 def test_empty_numbered_items_are_removed_even_if_numbering_starts_at_three() -> None:
@@ -133,14 +149,33 @@ def test_leftover_unknown_or_media_syntax_is_rejected(text: str, error: str, all
 
 
 @pytest.mark.parametrize("allow", [False, True])
-def test_empty_media_placeholders_are_removed_without_warning(allow: bool) -> None:
+@pytest.mark.parametrize("placeholder", ["<file />", '<pdf src=""></pdf>'])
+def test_empty_media_placeholders_are_removed_without_warning(
+    allow: bool, placeholder: str,
+) -> None:
     result = clean_notion_markdown(
-        "<file />\n\n## Details\n\nKeep <image />this.",
+        f"## Supporting files\n\n{placeholder}\n\n## Details\n\nKeep <image />this.",
         allow_unextracted_attachments=allow,
     )
     assert result.removed_empty_blocks == 1
     assert result.unextracted_attachment_names == ()
     assert [section.text for section in result.sections] == ["Keep this."]
+
+
+@pytest.mark.parametrize("text", [
+    '<unknown url="https://example.invalid/page#block" alt="unrecognized"/>',
+    '<unknown alt="drive"></unknown>',
+    'Use `<unknown alt="drive"/>`.',
+    '<!-- <unknown alt="figma"/> -->',
+])
+def test_embed_opt_in_still_rejects_unrecognized_or_unparsed_unknowns(text: str) -> None:
+    with pytest.raises(MarkdownExtractionError, match="Unresolved Notion block"):
+        clean_notion_markdown(text, allow_unextracted_attachments=True)
+
+
+def test_pdf_with_empty_src_and_a_body_is_still_an_attachment() -> None:
+    with pytest.raises(MarkdownExtractionError, match="Attachment/media"):
+        clean_notion_markdown('<pdf src="">Reference</pdf>')
 
 
 def test_data_uri_attachments_are_unnamed() -> None:
@@ -150,9 +185,7 @@ def test_data_uri_attachments_are_unnamed() -> None:
         allow_unextracted_attachments=True,
     )
     assert result.unextracted_attachment_names == ("unnamed", "unnamed")
-    assert result.sections[0].text == (
-        "[Attachment not extracted: unnamed]\n\n[Attachment not extracted: unnamed]"
-    )
+    assert result.sections == ()
 
 
 def test_attachment_names_are_safe_for_inline_and_structured_markdown() -> None:
@@ -191,6 +224,12 @@ def test_embed_tags_are_media_under_both_policies() -> None:
     with pytest.raises(MarkdownExtractionError):
         clean_notion_markdown(text)
     result = clean_notion_markdown(text, allow_unextracted_attachments=True)
-    rendered = "\n".join(section.text for section in result.sections)
-    assert "http" not in rendered
-    assert "[Attachment not extracted: a.pdf]" in rendered
+    assert result.sections == ()
+    assert result.unextracted_attachment_names == ("a.pdf",)
+
+
+def test_marker_shaped_source_text_is_preserved() -> None:
+    text = "[Embedded drive not extracted]"
+    result = clean_notion_markdown(text, allow_unextracted_attachments=True)
+    assert result.sections[0].text == text
+    assert result.extraction_warnings() == []

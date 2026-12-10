@@ -179,6 +179,73 @@ def test_small_structured_blocks_are_kept_whole(chunker, text) -> None:
     assert text in chunks[0].content
 
 
+@pytest.mark.parametrize("ordered", [False, True])
+def test_long_lists_split_between_intact_items(chunker, ordered: bool) -> None:
+    items = []
+    for index in range(3, 25):
+        marker = f"{index}." if ordered else "-"
+        indent = " " * (len(marker) + 1)
+        items.append(
+            f"{marker} Action {index}\n{indent}continued here\n{indent}- Nested action {index}"
+        )
+    doc = document(["\n\n".join(items)])
+    chunks = chunker.chunk_document(doc)
+    assert 1 < len(chunks) < len(items)
+    assert chunks == chunker.chunk_document(doc)
+    bodies = [chunk.content.split("\n\n", 2)[2] for chunk in chunks]
+    assert "\n\n".join(bodies) == "\n\n".join(items)
+    assert all(chunk.token_count <= chunker.config.target_tokens for chunk in chunks)
+    assert all(chunk.chunking_version == "heading-first-v2" for chunk in chunks)
+
+
+def test_oversized_plain_list_item_splits_as_prose(chunker) -> None:
+    item = " ".join(f"Measurement-{index:03d}." for index in range(100))
+    chunks = chunker.chunk_document(document([f"3. {item}\n4. End of list."]))
+    assert chunks[0].content.split("\n\n", 2)[2].startswith("3. Measurement-000.")
+    assert chunks[-1].content.endswith("4. End of list.")
+    measurements = set(re.findall(r"Measurement-\d{3}", "\n".join(c.content for c in chunks)))
+    assert measurements == {f"Measurement-{i:03d}" for i in range(100)}
+    assert all(chunk.token_count <= chunker.config.max_tokens for chunk in chunks)
+
+
+def test_list_item_can_use_max_budget_to_keep_nested_callout_intact(chunker) -> None:
+    item = "- Parent\n\n  <callout>\n  " + "Synthetic " * 80 + "\n  </callout>"
+    chunks = chunker.chunk_document(document([item + "\n\n- Next item"]))
+    assert len(chunks) == 2
+    assert chunks[0].content.endswith(item)
+    assert chunker.config.target_tokens < chunks[0].token_count <= chunker.config.max_tokens
+    assert chunks[1].content.endswith("- Next item")
+
+
+@pytest.mark.parametrize("nested", [
+    "  - {text}",
+    "  ```\n  {text}\n  ```",
+    "  <callout>\n  {text}\n  </callout>",
+    "  | Key |\n  | --- |\n  | {text} |",
+    "  <table>\n  <tr><td>{text}</td></tr>\n  </table>",
+])
+def test_oversized_list_item_with_nested_structure_fails(chunker, nested: str) -> None:
+    item = "- Parent\n\n" + nested.format(text="Synthetic " * 500)
+    with pytest.raises(ChunkingError, match="Structured list item"):
+        chunker.chunk_document(document([item]))
+
+
+def test_oversized_callout_after_list_without_blank_line_is_not_split(chunker) -> None:
+    body = "- Item one\n<callout>\nInside\n\n" + "Synthetic " * 200 + "\n</callout>"
+    with pytest.raises(ChunkingError, match="Structured structured block exceeds max_tokens"):
+        chunker.chunk_document(document([body]))
+
+
+def test_list_split_rejects_incomplete_item_coverage(chunker, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.ingestion.chunking.markdown_list_items",
+        lambda text: [("- Item one", False)],
+    )
+    body = "- Item one\n- " + "Synthetic " * 200
+    with pytest.raises(ChunkingError, match="List item boundaries do not cover"):
+        chunker.chunk_document(document([body]))
+
+
 @pytest.mark.parametrize(
     "wrapper",
     [

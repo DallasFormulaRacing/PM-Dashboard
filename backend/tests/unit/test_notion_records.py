@@ -165,7 +165,7 @@ def test_attachment_policy_records_safe_markers_and_warnings() -> None:
     doc, _ = normalize(
         page, markdown=markdown, policy=NotionSourcePolicy(allow_unextracted_attachments=True),
     )
-    assert doc.sections[0].text == "[Attachment not extracted: test plan.pdf]"
+    assert [section.kind for section in doc.sections] == ["properties"]
     assert doc.metadata["extraction_warnings"] == [
         {"kind": "attachment_not_extracted", "name": "test plan.pdf"},
     ]
@@ -175,6 +175,115 @@ def test_attachment_policy_records_safe_markers_and_warnings() -> None:
     assert cleanup["unextracted_attachment_names"] == ["test plan.pdf"]
     assert "signature" not in doc.model_dump_json()
     assert "example.invalid/files" not in doc.model_dump_json()
+
+
+def test_embed_policy_records_safe_markers_and_warnings() -> None:
+    page = fixture("task_page_response.json")
+    markdown = (
+        "## Sub-tasks\n\n- [ ]\n\n## Supporting files\n\n"
+        "See the supporting resources.\n\n"
+        '<pdf src=""></pdf>\n'
+        '<unknown url="https://example.invalid/page#block1" alt="Drive"/>\n'
+        '<unknown url="https://example.invalid/page#block2" alt="FIGMA"/>'
+    )
+    with pytest.raises(NotionResponseError, match="Unresolved Notion block"):
+        normalize(page, markdown=markdown)
+    doc, requests = normalize(
+        page, markdown=markdown, policy=NotionSourcePolicy(allow_unextracted_attachments=True),
+    )
+    body = [section for section in doc.sections if section.kind == "content"]
+    assert [section.heading_path for section in body] == [["Supporting files"]]
+    assert body[0].text == (
+        "See the supporting resources.\n\n"
+        "[Embedded drive not extracted]\n[Embedded figma not extracted]"
+    )
+    assert doc.metadata["extraction_warnings"] == [
+        {"kind": "embed_not_extracted", "name": "drive"},
+        {"kind": "embed_not_extracted", "name": "figma"},
+    ]
+    assert doc.metadata["notion_cleanup"]["unextracted_embed_count"] == 2
+    assert doc.metadata["notion_cleanup"]["removed_empty_blocks"] == 1
+    assert "example.invalid/page" not in doc.model_dump_json()
+    assert [request.url.path for request in requests if request.url.path.endswith("/markdown")] == [
+        f"/v1/pages/{PAGE_ID}/markdown",
+    ]
+
+
+def test_marker_only_section_is_dropped_and_warnings_survive() -> None:
+    markdown = (
+        "## Supporting files\n\n"
+        '<pdf src="https://example.invalid/test.pdf"/>\n\n'
+        '<unknown alt="figma"/>\n\n## Details\n\nKeep this text.'
+    )
+    policy = NotionSourcePolicy(allow_unextracted_attachments=True)
+    doc, _ = normalize(fixture("page_response.json"), markdown=markdown, policy=policy)
+    assert [s.heading_path for s in doc.sections if s.kind == "content"] == [["Details"]]
+    assert doc.metadata["extraction_warnings"] == [
+        {"kind": "attachment_not_extracted", "name": "test.pdf"},
+        {"kind": "embed_not_extracted", "name": "figma"},
+    ]
+
+
+def test_marker_only_page_without_properties_has_no_extractable_text() -> None:
+    page = fixture("page_response.json")
+    page["properties"] = {
+        name: prop for name, prop in page["properties"].items() if prop["type"] == "title"
+    }
+    with pytest.raises(NotionResponseError, match="no extractable text"):
+        normalize(
+            page,
+            markdown='<unknown alt="drive"/>',
+            policy=NotionSourcePolicy(allow_unextracted_attachments=True),
+        )
+
+
+@pytest.mark.parametrize("empty_title", [[], [{"plain_text": "  "}]])
+def test_untitled_data_source_row_is_skipped_without_markdown(empty_title) -> None:
+    page = fixture("task_page_response.json")
+    page["properties"]["Task Name"]["title"] = empty_title
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        paths.append(path)
+        if path == f"/v1/data_sources/{SOURCE_ID}":
+            return httpx.Response(200, json=fixture("task_data_source_response.json"))
+        if path == f"/v1/data_sources/{SOURCE_ID}/query":
+            return httpx.Response(200, json={"results": [page], "has_more": False})
+        assert path == f"/v1/pages/{PAGE_ID}"
+        return httpx.Response(200, json=page)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            connector = NotionConnector(
+                token="synthetic", allowed_page_ids=[], allowed_data_source_ids=[SOURCE_ID],
+                client=client,
+            )
+            return await connector.fetch_and_normalize_data_source(SOURCE_ID)
+
+    batch = asyncio.run(scenario())
+    assert batch.documents == ()
+    assert [(row.page_id, row.reason) for row in batch.skipped] == [(PAGE_ID, "untitled")]
+    assert not any(path.endswith("/markdown") for path in paths)
+
+
+def test_missing_title_property_is_a_response_error() -> None:
+    page = fixture("task_page_response.json")
+    del page["properties"]["Task Name"]
+    with pytest.raises(NotionResponseError, match="no readable title property"):
+        normalize(page)
+
+
+@pytest.mark.parametrize("title", [
+    None, "invalid", ["invalid"], [{}], [{"plain_text": None}],
+    [{"text": {"content": []}}],
+    [{"plain_text": "Readable text"}, {}],
+])
+def test_malformed_title_is_a_response_error(title) -> None:
+    page = fixture("task_page_response.json")
+    page["properties"]["Task Name"]["title"] = title
+    with pytest.raises(NotionResponseError, match="not an array|malformed rich-text item"):
+        normalize(page)
 
 
 @pytest.mark.parametrize("flag", ["archived", "in_trash"])

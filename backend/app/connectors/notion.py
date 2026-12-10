@@ -497,6 +497,7 @@ class NotionConnector:
             if policy.document_kind == "hub":
                 raise NotionRecordExcludedError(canonical_id, "navigation_hub")
             page = await self._complete_selected_properties(page, policy)
+            title = _extract_title(page, canonical_id)
             normalized_properties = normalize_properties(page, policy)
             document_kind = infer_document_kind(page, policy)
         except NotionPropertyError as error:
@@ -524,7 +525,6 @@ class NotionConnector:
         if not sections:
             raise NotionResponseError("Notion page contains no extractable text")
 
-        title = _extract_title(page)
         source_url = page.get("url")
         if not isinstance(source_url, str) or not source_url:
             raise NotionResponseError("Notion page response omitted its canonical URL")
@@ -551,10 +551,7 @@ class NotionConnector:
             ),
             "properties": normalized_properties,
             "notion_cleanup": cleanup.metadata(),
-            "extraction_warnings": [
-                {"kind": "attachment_not_extracted", "name": name}
-                for name in cleanup.unextracted_attachment_names
-            ],
+            "extraction_warnings": cleanup.extraction_warnings(),
             "notion_created_time": created_time.isoformat() if created_time else None,
             "notion_archived": bool(page.get("archived", False)),
             "notion_in_trash": bool(page.get("in_trash", False)),
@@ -632,6 +629,8 @@ class NotionConnector:
                 raise NotionPropertyError("Notion selected property is not an array")
             if len(items) < 25 and not prop.get("has_more"):
                 continue
+            if kind == "title":
+                _title_text(items)
             property_id = prop.get("id")
             if not isinstance(property_id, str):
                 raise NotionPropertyError("Notion paginated property omitted its ID")
@@ -813,35 +812,51 @@ def _parse_markdown_payload(payload: Mapping[str, Any]) -> _MarkdownPayload:
     )
 
 
-def _extract_title(page: Mapping[str, Any]) -> str:
+def _extract_title(page: Mapping[str, Any], page_id: str) -> str:
     properties = page.get("properties")
     if not isinstance(properties, Mapping):
         raise NotionResponseError("Notion page response omitted properties")
 
-    for property_value in properties.values():
-        if not isinstance(property_value, Mapping) or property_value.get("type") != "title":
-            continue
-        title = _plain_text(property_value.get("title"))
-        if title:
+    titles = [
+        _title_text(value.get("title"))
+        for value in properties.values()
+        if isinstance(value, Mapping) and value.get("type") == "title"
+    ]
+    if titles:
+        if title := next(filter(None, titles), ""):
             return title
+        raise NotionRecordExcludedError(page_id, "untitled")
     raise NotionResponseError("Notion page has no readable title property")
+
+
+def _title_text(rich_text: object) -> str:
+    if not isinstance(rich_text, list):
+        raise NotionResponseError("Notion title property is not an array")
+    parts: list[str] = []
+    for item in rich_text:
+        part = _rich_text_part(item)
+        if part is None:
+            raise NotionResponseError("Notion title property contains a malformed rich-text item")
+        parts.append(part)
+    return "".join(parts).strip()
+
+
+def _rich_text_part(item: object) -> str | None:
+    if not isinstance(item, Mapping):
+        return None
+    plain_text = item.get("plain_text")
+    if isinstance(plain_text, str):
+        return plain_text
+    text_value = item.get("text")
+    if isinstance(text_value, Mapping) and isinstance(text_value.get("content"), str):
+        return text_value["content"]
+    return None
 
 
 def _plain_text(rich_text: object) -> str:
     if not isinstance(rich_text, list):
         return ""
-    parts: list[str] = []
-    for item in rich_text:
-        if not isinstance(item, Mapping):
-            continue
-        plain_text = item.get("plain_text")
-        if isinstance(plain_text, str):
-            parts.append(plain_text)
-            continue
-        text_value = item.get("text")
-        if isinstance(text_value, Mapping) and isinstance(text_value.get("content"), str):
-            parts.append(text_value["content"])
-    return "".join(parts).strip()
+    return "".join(part for item in rich_text if (part := _rich_text_part(item)) is not None).strip()
 
 
 def _required_datetime(page: Mapping[str, Any], field: str) -> datetime:
