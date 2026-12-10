@@ -73,33 +73,53 @@ async def retrieve_for_question(
     """Dispatch to the configured retriever and merge listing evidence first."""
 
     filters = decision.filters
-    if decision.mode == "lookup":
-        filters = RetrievalFilters(
-            data_source_ids=filters.data_source_ids, project_terms=filters.project_terms,
-        )
+    # Routed project names are ambiguous ("IC" is a team, a chip and a competition), so only
+    # listing searches use them as hard filters. Lookup and draft searches cover the whole
+    # authorized corpus, keeping only an explicit data-source scope.
+    search_filters = (
+        filters if decision.mode == "listing"
+        else RetrievalFilters(data_source_ids=filters.data_source_ids)
+    )
 
-    filtered = has_filters(filters)
     dense_only = settings.retrieval_mode == "dense"
     search = dense if dense_only else hybrid
     limit = settings.retrieval_top_k
     if dense_only:
         limit = min(limit, settings.retrieval_candidates)
+    # A record state alone ("what's pending?") would list the 40 earliest open records across
+    # the whole corpus and crowd out the search hits, so listing needs a project, assignee,
+    # date or data-source scope.
+    scoped = has_filters(filters.model_copy(update={"record_states": []}))
     if (
         settings.retrieval_mode == "hybrid_listing"
         and decision.mode in ("listing", "draft")
-        and filtered
+        and scoped
     ):
         records, hits = await asyncio.gather(
             listing.retrieve(question, filters=filters, limit=settings.listing_max_records),
-            search.retrieve(question, filters=filters, limit=limit),
+            search.retrieve(question, filters=search_filters, limit=limit),
         )
         merged: dict[int, RetrievedChunk] = {}
         for chunk in (*records, *hits):
             merged.setdefault(chunk.chunk_id, chunk)
         hits = list(merged.values())
     else:
-        hits = await search.retrieve(question, filters=filters, limit=limit)
+        hits = await search.retrieve(question, filters=search_filters, limit=limit)
 
-    if not hits and filtered and decision.mode in ("lookup", "draft"):
+    if not hits and decision.mode == "listing" and len(filters.project_terms) > 1:
+        # Terms are ANDed; "Alpha and Beta" names two projects, so retry each term on its own.
+        per_term = await asyncio.gather(*(
+            retrieve_for_question(
+                question,
+                decision.model_copy(update={
+                    "filters": filters.model_copy(update={"project_terms": [term]}),
+                }),
+                settings, dense=dense, hybrid=hybrid, listing=listing,
+            )
+            for term in filters.project_terms
+        ))
+        merged = {chunk.chunk_id: chunk for chunks in per_term for chunk in chunks}
+        return list(merged.values())
+    if not hits and has_filters(search_filters) and decision.mode in ("lookup", "draft"):
         return await search.retrieve(question, limit=limit)
     return hits

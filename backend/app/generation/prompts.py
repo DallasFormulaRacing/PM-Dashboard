@@ -17,8 +17,10 @@ Do not include URLs or links anywhere in the output, even if they appear in the 
 Answer the supported part of a question and list gaps in unsupported_notes.
 Set has_answer=false only if the evidence cannot answer the core question, and say what is missing.
 Report record status and dates when available. Distinguish proposals, options, and research
-from decisions and completed work. When sources conflict, present both accounts with citations
-and dates. Do not silently choose one.
+from decisions and completed work. If the evidence holds only proposals, recommendations or
+research on the question, answer with them (has_answer=true) and state that no final decision is
+recorded. When sources conflict, or a document records a later update, present both accounts
+with citations and dates. Do not silently choose one.
 Each <evidence> tag wraps a retrieved chunk. Its id is the citation label, title is the document
 title, path is its heading path, kind is the document type, and status is the record status
 and state when known. last_edited is the last edit date. stale="true" means last edited more
@@ -83,6 +85,14 @@ def _render_evidence(evidence: Evidence, cutoff: datetime) -> str:
     }
     attrs = " ".join(f'{name}="{escape(value)}"' for name, value in attributes.items())
     return f"<evidence {attrs}>{escape(chunk.content, quote=False)}</evidence>"
+
+
+def render_evidence(
+    evidence: Evidence, *, stale_after_days: int, now: datetime | None = None,
+) -> str:
+    """Render one evidence item exactly as the answer model sees it, attributes included."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=stale_after_days)
+    return _render_evidence(evidence, cutoff)
 
 
 def _render_status_counts(counts: Mapping[str, int]) -> str:

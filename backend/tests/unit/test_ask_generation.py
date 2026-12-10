@@ -14,7 +14,7 @@ from app.domain.evidence import Evidence, RetrievedChunk
 from app.generation.answer import ABSTENTION, generate_answer
 from app.generation.base import FakeLLMProvider, LLMError
 from app.generation.citations import resolve_citations, strip_urls
-from app.generation.prompts import pack_evidence, system_prompt
+from app.generation.prompts import pack_evidence, render_evidence, system_prompt
 from app.ingestion.embeddings import FakeEmbeddingProvider
 from app.retrieval.base import RetrievalFilters, RouteDecision
 from app.services.ask import AskUnavailableError, answer_question
@@ -95,7 +95,8 @@ def test_missing_edit_date_and_empty_counts(chunk: RetrievedChunk) -> None:
     assert "Marketing Document Hub" in system
     assert "[recipient name]" in system
     assert "list gaps in unsupported_notes" in system
-    assert "present both accounts with citations\nand dates" in system
+    assert "present both accounts with citations and dates" in " ".join(system.split())
+    assert "no final decision is\nrecorded" in system
 
 
 def test_citation_order_deduplication_and_unknown_labels(chunk: RetrievedChunk) -> None:
@@ -337,3 +338,14 @@ def test_answer_log_failure_is_outside_deadline_and_redacted(
     ))
     assert result.answer == ABSTENTION
     assert caplog.messages == ["RuntimeError"]
+
+
+def test_judge_evidence_matches_the_packed_answer_evidence(chunk: RetrievedChunk) -> None:
+    now = datetime(2025, 3, 1, tzinfo=UTC)
+    packed = pack_evidence([chunk], evidence_token_budget=300, stale_after_days=30, now=now)
+    rendered = render_evidence(
+        Evidence(label="E1", chunk=chunk), stale_after_days=30, now=now,
+    )
+    assert rendered in packed.text
+    assert 'status="in progress (open)"' in rendered
+    assert 'last_edited="2025-01-01" stale="true"' in rendered

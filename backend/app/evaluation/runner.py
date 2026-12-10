@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app.config import Settings
 from app.db.models import Chunk, Document, SourceRegistry
 from app.domain.answers import AnswerResult
-from app.domain.evidence import RetrievedChunk
+from app.domain.evidence import Evidence, RetrievedChunk
 from app.evaluation.judge import (
     JUDGE_PROMPT_VERSION,
     fingerprint,
@@ -34,9 +34,11 @@ from app.evaluation.metrics import (
 from app.evaluation.report import render_report
 from app.evaluation.schema import GoldenQuestion, GoldenSet
 from app.generation.base import LLMProvider
+from app.generation.prompts import render_evidence
 from app.ingestion.chunking import DocumentChunker
 from app.ingestion.indexer import SessionFactory
 from app.retrieval.base import RouteDecision
+from app.retrieval.router import ROUTER_PROMPT_VERSION
 
 RetrievalMode = Literal["dense", "hybrid", "hybrid_listing"]
 LOCAL_EVAL = Path(__file__).resolve().parents[2] / ".local" / "eval"
@@ -243,6 +245,8 @@ async def _route_question(
             [
                 question,
                 settings.llm_router_model,
+                ROUTER_PROMPT_VERSION,
+                datetime.now(UTC).date().isoformat(),
                 options.route_catalog_hash,
                 options.route_fallback,
             ]
@@ -384,8 +388,12 @@ async def _evaluate_question(
             metrics["total_latency_ms"] = row["total_elapsed_ms"]
 
     if not options.no_judge and judge_provider is not None:
+        # The judge sees the same attributes (status, edit date, staleness) as the answer model.
         cited = {
-            citation.label: chunks[citation.chunk_id].content
+            citation.label: render_evidence(
+                Evidence(label=citation.label, chunk=chunks[citation.chunk_id]),
+                stale_after_days=settings.stale_after_days,
+            )
             for citation in response.citations
             if valid_citation(citation, chunks)
         }

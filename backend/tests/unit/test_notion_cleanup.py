@@ -250,3 +250,31 @@ def test_external_object_instance_embed_requires_opt_in() -> None:
     rendered = "\n".join(section.text for section in result.sections)
     assert "http" not in rendered
     assert "[Embedded external_object_instance not extracted]" in rendered
+
+
+def test_user_mentions_keep_names_and_drop_email_urls() -> None:
+    markdown = (
+        "Reviewers: <mention-user url=\"user://abc/person.one@example.edu\">One, Person</mention-user>"
+        " and <mention-user url='user://def/two@example.com'>Person Two</mention-user>"
+        " and <mention-user url=\"user://ghi/three@example.com\"/>\n\n"
+        "## Lead <mention-user url=\"user://jkl/lead@example.edu\">Lead Name</mention-user>\n\n"
+        "```\n<mention-user url=\"user://x/code@example.edu\">Code</mention-user>\n```"
+    )
+    result = clean_notion_markdown(markdown)
+    prose, code = result.sections[0].text, result.sections[1].text
+    assert prose == "Reviewers: One, Person and Person Two and "
+    assert result.sections[1].heading_path == ["Lead Lead Name"]
+    assert "code@example.edu" in code  # code blocks stay literal
+
+
+@pytest.mark.parametrize("markup", [
+    '<MENTION-USER URL="user://a/up@example.edu">Upper</MENTION-USER>',
+    '<mention-user url="user://a/extra@example.edu" data-x="1">Upper</mention-user>',
+    '<mention-user url="user://a/open@example.edu">Upper',
+    '<mention-user url="user://a/cut@example.edu"',
+    "<table><tr><td><mention-user url=\"user://a/cell@example.edu\">Upper</mention-user></td></tr></table>",
+])
+def test_no_user_mention_format_keeps_an_email(markup: str) -> None:
+    text = "\n\n".join(section.text for section in clean_notion_markdown(f"Owner {markup}").sections)
+    assert "@example.edu" not in text
+    assert "mention-user" not in text.lower()

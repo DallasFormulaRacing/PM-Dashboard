@@ -61,16 +61,19 @@ def document_filters(
         clauses.append("d.document_kind = ANY(:document_kinds)")
         params["document_kinds"] = kinds
 
+    # Routed terms name parts of one Notion path (for example "Software" and "Cloud"), so every
+    # term must match the data source name or an ancestor; OR would widen to the whole area.
     terms = [_like_pattern(term.strip()) for term in filters.project_terms if term.strip()]
-    if terms:
-        clauses.append("""
-            (d.metadata->>'data_source_name' ILIKE ANY(:project_terms)
+    for index, term in enumerate(dict.fromkeys(terms)):
+        name = f"project_term_{index}"
+        clauses.append(f"""
+            (d.metadata->>'data_source_name' ILIKE :{name}
              OR EXISTS (
                 SELECT 1 FROM unnest(d.ancestor_path) AS ancestor(name)
-                WHERE ancestor.name ILIKE ANY(:project_terms)
+                WHERE ancestor.name ILIKE :{name}
              ))
         """)
-        params["project_terms"] = terms
+        params[name] = term
     if filters.assignee and (assignee := filters.assignee.strip()):
         clauses.append("""
             EXISTS (

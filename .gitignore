@@ -11,3 +11,5 @@ htmlcov/
 /backend/.local/
 .gitignore
 AGENTS.md
+rag-implementation-plan.md
+rag-design.md

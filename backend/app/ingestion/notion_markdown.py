@@ -27,6 +27,11 @@ EMPTY_MEDIA = re.compile(r"<(?:pdf|img|image|audio|video|file|embed)\s*/>", re.I
 EMPTY_PDF = re.compile(r"""<pdf\s+src\s*=\s*(?:""|'')\s*>\s*</pdf\s*>""", re.IGNORECASE)
 MEDIA_TAG = re.compile(r"<(/?)(pdf|img|image|audio|video|file|embed)(?=[\s/>])", re.IGNORECASE)
 UNKNOWN = re.compile(r"<unknown\b", re.IGNORECASE)
+# User mentions carry the person's email in the url attribute; keep only the display name.
+MENTION_USER = re.compile(
+    r"<mention-user\b[^>]*?(?:/>|>(.*?)</mention-user\s*>)", re.IGNORECASE | re.DOTALL,
+)
+MENTION_LEFTOVER = re.compile(r"</?mention-user\b[^>]*>?", re.IGNORECASE)
 EMBED_NAMES = frozenset({
     "drive", "figma", "external_object_instance", "embed", "bookmark", "link_preview",
     "google_drive", "github",
@@ -408,6 +413,12 @@ def _remove_empty_items(text: str) -> tuple[str, int]:
         lines = [line for index, line in enumerate(lines) if index not in empty_lines]
 
 
+def _strip_user_mentions(text: str) -> str:
+    text = MENTION_USER.sub(lambda match: (match.group(1) or "").strip(), text)
+    # Unclosed or malformed tags would otherwise keep the email in their url attribute.
+    return MENTION_LEFTOVER.sub("", text)
+
+
 def clean_notion_markdown(
     markdown: str,
     *,
@@ -452,7 +463,9 @@ def clean_notion_markdown(
     for block in markdown_blocks("\n".join(lines)):
         if block.kind == "heading":
             flush()
-            heading, _ = replace_attachments(block.heading, separate_lines=False)
+            heading, _ = replace_attachments(
+                _strip_user_mentions(block.heading), separate_lines=False,
+            )
             headings = {
                 level: title for level, title in headings.items() if level < block.heading_level
             }
@@ -468,6 +481,7 @@ def clean_notion_markdown(
             if EMPTY_BLOCK.fullmatch(text.strip()) or EMPTY_MEDIA.fullmatch(text.strip()):
                 removed_blocks += 1
                 continue
+            text = _strip_user_mentions(text)
             text, has_evidence = replace_attachments(text, separate_lines=block.kind == "prose")
             if (
                 block.kind == "prose"

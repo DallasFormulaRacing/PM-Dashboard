@@ -17,7 +17,9 @@ def document_ranking(chunks: Sequence[RetrievedChunk]) -> list[str]:
 
 def retrieval_metrics(question: GoldenQuestion, chunks: Sequence[RetrievedChunk]) -> MetricValues:
     ranking = document_ranking(chunks)
-    relevant = set(question.relevant_page_ids or question.expected_records)
+    # Ranking metrics use relevant pages only. Listing questions are scored by record-set
+    # recall/precision below: recall@5 over a 20-record set could never exceed 0.25.
+    relevant = set(question.relevant_page_ids)
     values: MetricValues = {}
     if question.answerable and relevant:
         positions = [rank for rank, doc in enumerate(ranking, 1) if doc in relevant]

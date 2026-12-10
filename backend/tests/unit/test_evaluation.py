@@ -89,7 +89,7 @@ def test_listing_metrics_use_all_documents_and_handle_empty_expectations() -> No
     metrics = retrieval_metrics(question, chunks)
     assert metrics["listing_recall"] == 2 / 3
     assert metrics["listing_precision"] == 2 / 11
-    assert metrics["recall_at_10"] == 1 / 3
+    assert "recall_at_10" not in metrics  # record sets are not scored as rankings
     empty = _question(answerable=False, expected_records=[], expected_mode="listing")
     assert retrieval_metrics(empty, []) == {"listing_recall": 1, "listing_precision": 1}
     assert retrieval_metrics(empty, chunks)["listing_precision"] == 0
@@ -349,3 +349,11 @@ def test_answer_provider_records_its_own_model_use() -> None:
     assert measured.last_model_used is None
     asyncio.run(measured.generate_json("", "", {}))
     assert measured.last_model_used == "actual-fallback"
+
+
+def test_ranking_uses_relevant_pages_when_records_are_also_set() -> None:
+    chunks = [_chunk(i, i) for i in (2, 1)]
+    question = _question(relevant_page_ids=[_id(1)], expected_records=[_id(2)])
+    metrics = retrieval_metrics(question, chunks)
+    assert metrics["mrr"] == 1 / 2
+    assert metrics["listing_recall"] == 1.0

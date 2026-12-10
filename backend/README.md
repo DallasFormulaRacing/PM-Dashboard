@@ -2,9 +2,10 @@
 
 This directory contains the independently deployable RAG service. The current
 implementation includes the PostgreSQL/pgvector persistence schema, Alembic
-migrations, fixture-tested Notion record normalization and cleanup, and local
-token-aware chunking. API, embedding, retrieval, and generation modules are
-still placeholders.
+migrations, Notion ingestion (normalization, cleanup, chunking, Gemini embeddings,
+atomic indexing), hybrid retrieval with record listing, grounded answers with
+verified citations through `POST /ask`, and an evaluation harness. Design and
+baseline results: `docs/rag-design.md`.
 
 ## Local database
 
@@ -409,6 +410,27 @@ python scripts/check_box_live.py            # add --export to write real chunks 
 
 Unit tests (`tests/unit/test_box_*.py`) use mocked HTTP and synthetic PDF/DOCX/MD
 built in memory; they never contact Box.
+
+## Ingest, serve and evaluate
+
+With Docker up, migrations applied and the ignored `.env` configured, run from `backend/`:
+
+```bash
+python -m scripts.ingest_notion              # sync the allowlisted corpus; prints content-free JSON
+python -m scripts.ingest_notion --dry-run    # fetch and chunk without writing
+python -m uvicorn app.main:app               # then:
+curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
+  -d '{"question": "What tasks are left on the Web Dashboard?"}'
+
+# Evaluation (golden set is git-ignored real content; runs go to .local/eval/runs/)
+python -m scripts.run_eval --set .local/eval/golden.yaml --mode hybrid_listing
+python -m scripts.run_eval --set .local/eval/golden.yaml --mode dense --retrieval-only
+python -m scripts.run_eval --compare .local/eval/runs/<A> .local/eval/runs/<B>
+```
+
+A second ingest of unchanged content makes 0 embedding calls. Evaluation caches routes,
+answers and judgments in `.local/eval/cache/` to save free-tier quota; `--no-cache`
+bypasses it.
 
 ## Rendering answers
 
