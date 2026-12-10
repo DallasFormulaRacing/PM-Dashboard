@@ -426,3 +426,7 @@ python -m pytest
 The integration test creates a disposable database, applies the migrations
 twice, verifies constraints/vector/full-text behavior and cascade deletion, and
 then removes the disposable database. It does not modify `f1rag_local`.
+
+Evaluation runs that generate answers write diagnostics to `rag.answer_logs`
+in the configured local database. Retrieval-only runs and response cache hits
+skip answer generation.
