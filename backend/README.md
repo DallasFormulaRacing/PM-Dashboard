@@ -410,6 +410,11 @@ python scripts/check_box_live.py            # add --export to write real chunks 
 Unit tests (`tests/unit/test_box_*.py`) use mocked HTTP and synthetic PDF/DOCX/MD
 built in memory; they never contact Box.
 
+## Rendering answers
+
+Clients must render the `/ask` answer as plain text. Display citation links using
+the structured `citations` field returned by the API.
+
 ## Run tests
 
 With the Docker database healthy, run from `backend/`:

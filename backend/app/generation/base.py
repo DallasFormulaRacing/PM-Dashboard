@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 class LLMError(RuntimeError):
     """Generation failed or returned invalid JSON. Never contains secrets or prompt text."""
 
+    def __init__(self, message: str, *, category: str | None = None) -> None:
+        super().__init__(message)
+        self.category = category
+
 
 @runtime_checkable
 class LLMProvider(Protocol):
@@ -142,7 +146,9 @@ class GeminiLLMProvider:
                     continue
                 raise LLMError(str(error)) from None
             if result is None:
-                raise LLMError("Gemini returned invalid JSON or a non-object response")
+                raise LLMError(
+                    "Gemini returned invalid JSON or a non-object response", category="invalid_json",
+                )
             self.last_model_used = candidate_model
             return result
         raise AssertionError("Gemini model selection exited unexpectedly")

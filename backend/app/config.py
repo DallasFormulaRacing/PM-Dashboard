@@ -1,17 +1,15 @@
 """Environment-based application configuration."""
 
-from functools import lru_cache
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import NoDecode
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import URL
 
 from app.connectors.notion_properties import NotionSourcePolicy
-
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -139,6 +137,7 @@ class Settings(BaseSettings):
     stale_after_days: int = Field(default=180, gt=0, validation_alias="STALE_AFTER_DAYS")
 
     # --- API ---
+    ask_timeout_seconds: float = Field(default=150.0, gt=0, validation_alias="ASK_TIMEOUT_SECONDS")
     # Protects /search and /documents. Unset => those routes are disabled (403).
     admin_api_key: SecretStr | None = Field(default=None, validation_alias="ADMIN_API_KEY")
     max_question_chars: int = Field(default=2000, gt=0, validation_alias="MAX_QUESTION_CHARS")
