@@ -28,7 +28,8 @@ EMPTY_PDF = re.compile(r"""<pdf\s+src\s*=\s*(?:""|'')\s*>\s*</pdf\s*>""", re.IGN
 MEDIA_TAG = re.compile(r"<(/?)(pdf|img|image|audio|video|file|embed)(?=[\s/>])", re.IGNORECASE)
 UNKNOWN = re.compile(r"<unknown\b", re.IGNORECASE)
 EMBED_NAMES = frozenset({
-    "drive", "figma", "embed", "bookmark", "link_preview", "google_drive", "github",
+    "drive", "figma", "external_object_instance", "embed", "bookmark", "link_preview",
+    "google_drive", "github",
     "miro", "loom", "youtube", "video", "audio", "file", "pdf", "image",
 })
 LIST_TOKENS = {"bullet_list_open", "ordered_list_open"}

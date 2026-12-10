@@ -233,3 +233,20 @@ def test_marker_shaped_source_text_is_preserved() -> None:
     result = clean_notion_markdown(text, allow_unextracted_attachments=True)
     assert result.sections[0].text == text
     assert result.extraction_warnings() == []
+
+
+def test_external_object_instance_embed_requires_opt_in() -> None:
+    import pytest
+
+    from app.ingestion.notion_markdown import MarkdownExtractionError, clean_notion_markdown
+
+    text = (
+        "Overview\n\n"
+        '<unknown url="https://app.notion.com/p/abc#def" alt="external_object_instance"/>'
+    )
+    with pytest.raises(MarkdownExtractionError):
+        clean_notion_markdown(text)
+    result = clean_notion_markdown(text, allow_unextracted_attachments=True)
+    rendered = "\n".join(section.text for section in result.sections)
+    assert "http" not in rendered
+    assert "[Embedded external_object_instance not extracted]" in rendered
