@@ -1,14 +1,14 @@
 """Synthetic workspace-shaped records and source-policy enforcement."""
 
 import asyncio
-from copy import deepcopy
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import httpx
-from pydantic import ValidationError
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.connectors.notion import (
@@ -18,8 +18,7 @@ from app.connectors.notion import (
     NotionResponseError,
     NotionSourceNotAllowedError,
 )
-from app.connectors.notion_properties import NotionSourcePolicy
-
+from app.connectors.notion_properties import NotionSourcePolicy, lifecycle_query_filter
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "notion"
 PAGE_ID = "44444444-4444-4444-8444-444444444444"
@@ -31,39 +30,50 @@ def fixture(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / name).read_text())
 
 
-def normalize(page: dict[str, Any], *, policy: NotionSourcePolicy | None = None):
+def normalize(
+    page: dict[str, Any], *, policy: NotionSourcePolicy | None = None, markdown: str | None = None,
+):
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path.endswith("/markdown"):
-            return httpx.Response(200, json=fixture("task_markdown_response.json"))
+            payload = fixture("task_markdown_response.json")
+            if markdown is not None:
+                payload["markdown"] = markdown
+            return httpx.Response(200, json=payload)
         return httpx.Response(200, json=page)
 
     async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            async with NotionConnector(
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+            NotionConnector(
                 token="synthetic", allowed_page_ids=[page["id"]], client=client,
                 source_policies={page["id"]: policy} if policy else {},
-            ) as connector:
-                return await connector.fetch_and_normalize_page(page["id"])
+            ) as connector,
+        ):
+            return await connector.fetch_and_normalize_page(page["id"])
 
     return asyncio.run(scenario()), requests
 
 
 @pytest.mark.parametrize("status", [
     "Published", "Not started", "Not Started", "In progress", "In Progress", "Waiting",
+    "Planned", "Hold", " On_Hold ", "To-Do",
 ])
 def test_active_status_variants_are_included(status: str) -> None:
     page = fixture("task_page_response.json")
     page["properties"]["Status"]["status"]["name"] = status
     doc, _ = normalize(page)
     assert doc.metadata["lifecycle_policy"] == "published_or_active"
-    assert doc.metadata["properties"]["status"] == status.lower()
+    expected = status.strip().lower().replace("_", " ").replace("-", " ")
+    assert doc.metadata["properties"]["status"] == expected
+    assert doc.metadata["record_status"] == expected
+    assert doc.metadata["record_state"] == "open"
 
 
 @pytest.mark.parametrize("status", [
-    "Draft", "In Review", "Done", "Completed", "Outdated", "Cancelled", "unknown", "", None,
+    "Draft", "In Review", "Outdated", "Cancelled", "unknown", "", None,
 ])
 def test_ineligible_status_never_fetches_markdown(status: str | None) -> None:
     page = fixture("task_page_response.json")
@@ -89,6 +99,84 @@ def test_ineligible_status_never_fetches_markdown(status: str | None) -> None:
     assert paths == [f"/v1/pages/{PAGE_ID}"]
 
 
+@pytest.mark.parametrize("status", ["Done", "Completed", "Complete"])
+def test_inferred_task_indexes_completed_status_with_label(status: str) -> None:
+    page = fixture("task_page_response.json")
+    page["properties"]["Status"]["status"]["name"] = status
+    doc, _ = normalize(page)
+    assert doc.metadata["record_status"] == status.lower()
+    assert doc.metadata["record_state"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "status", ["Done", "Completed", "Complete", "Draft", "In Review", "Outdated"],
+)
+def test_technical_doc_excludes_inactive_statuses_even_if_listed_as_eligible(status: str) -> None:
+    page = fixture("task_page_response.json")
+    page["properties"]["Status"]["status"]["name"] = status
+    policy = NotionSourcePolicy(document_kind="technical_doc", eligible_statuses=(status,))
+    with pytest.raises(NotionRecordExcludedError, match="unpublished_or_inactive_status"):
+        normalize(page, policy=policy)
+
+
+def test_custom_policy_statuses_are_normalized_and_replace_defaults() -> None:
+    page = fixture("task_page_response.json")
+    policy = NotionSourcePolicy(
+        document_kind="timeline_item", eligible_statuses=(" Queue-Next ",),
+        completed_statuses=("SIGNED_OFF",),
+    )
+    assert policy.eligible_statuses == ("queue next",)
+    assert policy.completed_statuses == ("signed off",)
+    for source_status, state in (("Queue  Next", "open"), ("Signed-Off", "completed")):
+        page["properties"]["Status"]["status"]["name"] = source_status
+        doc, _ = normalize(page, policy=policy)
+        assert doc.metadata["record_state"] == state
+    for status in ("Completed", "In Progress"):
+        page["properties"]["Status"]["status"]["name"] = status
+        with pytest.raises(NotionRecordExcludedError, match="unpublished_or_inactive_status"):
+            normalize(page, policy=policy)
+    schema = fixture("task_data_source_response.json")
+    schema["properties"]["Status"]["status"]["options"] += [
+        {"name": "Queue  Next"}, {"name": "Signed-Off"},
+    ]
+    assert lifecycle_query_filter(schema, policy) == {"or": [
+        {"property": "state", "status": {"equals": "Queue  Next"}},
+        {"property": "state", "status": {"equals": "Signed-Off"}},
+    ]}
+
+
+@pytest.mark.parametrize(("kind", "completed"), [
+    (None, True), ("task", True), ("project", True), ("technical_doc", False),
+])
+def test_schema_status_filter_includes_completion_only_for_record_kinds(kind, completed) -> None:
+    schema = fixture("task_data_source_response.json")
+    query = lifecycle_query_filter(schema, NotionSourcePolicy(document_kind=kind))
+    assert ("Completed" in {item["status"]["equals"] for item in query["or"]}) is completed
+
+
+def test_attachment_policy_records_safe_markers_and_warnings() -> None:
+    page = fixture("task_page_response.json")
+    markdown = (
+        '## Reference\n\n<pdf src="https://example.invalid/files/test%20plan.pdf'
+        '?signature=hidden">Attached PDF</pdf>\n\n<file />'
+    )
+    with pytest.raises(NotionResponseError, match="Attachment/media"):
+        normalize(page, markdown=markdown)
+    doc, _ = normalize(
+        page, markdown=markdown, policy=NotionSourcePolicy(allow_unextracted_attachments=True),
+    )
+    assert doc.sections[0].text == "[Attachment not extracted: test plan.pdf]"
+    assert doc.metadata["extraction_warnings"] == [
+        {"kind": "attachment_not_extracted", "name": "test plan.pdf"},
+    ]
+    cleanup = doc.metadata["notion_cleanup"]
+    assert cleanup["removed_empty_blocks"] == 1
+    assert cleanup["unextracted_attachment_count"] == 1
+    assert cleanup["unextracted_attachment_names"] == ["test plan.pdf"]
+    assert "signature" not in doc.model_dump_json()
+    assert "example.invalid/files" not in doc.model_dump_json()
+
+
 @pytest.mark.parametrize("flag", ["archived", "in_trash"])
 def test_archived_and_trashed_records_are_excluded(flag: str) -> None:
     page = fixture("task_page_response.json")
@@ -103,6 +191,8 @@ def test_statusless_record_is_implicitly_active() -> None:
     doc, _ = normalize(page)
     assert doc.metadata["lifecycle_policy"] == "implicit_active"
     assert "status" not in doc.metadata["properties"]
+    assert doc.metadata["record_status"] is None
+    assert doc.metadata["record_state"] is None
 
 
 def test_properties_are_searchable_without_copying_personal_or_file_payloads() -> None:
@@ -222,9 +312,9 @@ def test_duplicate_titles_keep_distinct_source_identity() -> None:
 
 def test_batch_filters_rechecks_status_and_preserves_source_context() -> None:
     active = fixture("task_page_response.json")
-    completed = deepcopy(active)
-    completed["id"] = OTHER_ID
-    completed["properties"]["Status"]["status"]["name"] = "Completed"
+    draft = deepcopy(active)
+    draft["id"] = OTHER_ID
+    draft["properties"]["Status"]["status"]["name"] = "Draft"
     paths: list[str] = []
     query_bodies: list[dict] = []
 
@@ -240,11 +330,11 @@ def test_batch_filters_rechecks_status_and_preserves_source_context() -> None:
                     "results": [active], "has_more": True, "next_cursor": "next",
                 })
             return httpx.Response(200, json={
-                "results": [active, completed], "has_more": False,
+                "results": [active, draft], "has_more": False,
             })
         if request.url.path.endswith("/markdown"):
             return httpx.Response(200, json=fixture("task_markdown_response.json"))
-        return httpx.Response(200, json=completed if OTHER_ID in request.url.path else active)
+        return httpx.Response(200, json=draft if OTHER_ID in request.url.path else active)
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -267,6 +357,7 @@ def test_batch_filters_rechecks_status_and_preserves_source_context() -> None:
         {"property": "state", "status": {"equals": "Not Started"}},
         {"property": "state", "status": {"equals": "In Progress"}},
         {"property": "state", "status": {"equals": "Waiting"}},
+        {"property": "state", "status": {"equals": "Completed"}},
     ]}
     assert query_bodies[0]["filter"] == query_bodies[1]["filter"]
 

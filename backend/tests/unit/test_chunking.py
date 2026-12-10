@@ -1,8 +1,9 @@
 """Token budgets, evidence preservation, and deterministic chunk provenance."""
 
 import json
-from pathlib import Path
 import re
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -65,17 +66,39 @@ def test_meeting_chunks_retain_date_path_and_heading_boundaries(chunker) -> None
         ["Keep decision A.", "Keep action B."],
         kind="meeting_note",
         ancestor_path=["Synthetic Team", "Meetings"],
+        record_status="published",
+        record_state="open",
         properties={"date": {"start": "2026-10-20", "end": None}},
     )
+    doc.modified_at = datetime.fromisoformat("2026-10-29T23:59:00-05:00")
     chunks = chunker.chunk_document(doc)
     assert len(chunks) == 2
     for index, chunk in enumerate(chunks):
-        assert "Title: Synthetic test document" in chunk.content
-        assert "Record date: 2026-10-20" in chunk.content
-        assert "Synthetic Team > Meetings" in chunk.content
+        assert chunk.content.splitlines()[:5] == [
+            "Title: Synthetic test document",
+            "Source path: Synthetic Team > Meetings",
+            "Document type: meeting note",
+            "Record date: 2026-10-20",
+            "",
+        ]
         assert chunk.references[0].heading_path == [f"Section {index}"]
         assert chunk.references[0].section_reference == f"fixture:section:{index}"
         assert len(chunk.references) == 1
+
+
+def test_modified_at_changes_preserve_chunk_content_and_hashes(chunker) -> None:
+    doc = document(["Keep decision A.", "Keep action B."])
+    doc.modified_at = datetime.fromisoformat("2026-10-29T12:00:00+00:00")
+    edited_at = datetime.fromisoformat("2026-11-10T12:00:00+00:00")
+    edited = doc.model_copy(update={"modified_at": edited_at})
+
+    original_chunks = chunker.chunk_document(doc)
+    edited_chunks = chunker.chunk_document(edited)
+
+    assert len(original_chunks) == len(edited_chunks) == 2
+    assert [(chunk.content, chunk.content_hash) for chunk in original_chunks] == [
+        (chunk.content, chunk.content_hash) for chunk in edited_chunks
+    ]
 
 
 def test_token_count_measures_final_content_including_context(chunker) -> None:

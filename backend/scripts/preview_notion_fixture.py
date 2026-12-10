@@ -1,20 +1,19 @@
 """Print normalized synthetic records through the real connector, with no network.
 
-Run from backend/: python scripts/preview_notion_fixture.py [--status Draft]
+Run from backend/: python -m scripts.preview_notion_fixture [--status Draft]
 """
 
 import argparse
 import asyncio
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
 
 from app.connectors.notion import NotionConnector
-from app.connectors.notion_properties import NotionSourcePolicy
+from app.connectors.notion_properties import NotionSourcePolicy, record_state_counts
 from app.ingestion.chunking import DocumentChunker
-
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "notion"
 
@@ -55,8 +54,9 @@ async def preview(status: str, example: str = "task", *, chunks_only: bool = Fal
             raise AssertionError(f"Unexpected fixture request: {request.url.path}")
         return httpx.Response(200, json=payload)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        async with NotionConnector(
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+        NotionConnector(
             token="synthetic-preview-token",
             allowed_page_ids=[],
             allowed_data_source_ids=[source_id],
@@ -67,10 +67,14 @@ async def preview(status: str, example: str = "task", *, chunks_only: bool = Fal
                     ancestor_path=("Synthetic Engineering", example),
                 )
             },
-        ) as connector:
-            batch = await connector.fetch_and_normalize_data_source(source_id)
+        ) as connector,
+    ):
+        batch = await connector.fetch_and_normalize_data_source(source_id)
     chunker = DocumentChunker()
     result = {
+        "record_state_counts": record_state_counts(
+            doc.metadata.get("record_state") for doc in batch.documents
+        ),
         "chunks": [
             chunk.model_dump(mode="json")
             for doc in batch.documents

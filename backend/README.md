@@ -109,14 +109,20 @@ Extraction, schema, access, and transport failures raise an exception instead of
 returning a successful partial batch. This is in-memory ingestion; it does not
 write documents or embeddings to PostgreSQL.
 
-Eligible status values are `Published`, `Not started`, `In progress`, and
-`Waiting` (case-insensitive). Drafts, reviews, completed/outdated records,
-unknown/empty statuses, and archived/trashed pages are excluded. Statusless
-sources use `implicit_active`, meaning non-archived/non-trashed; modification
-dates alone do not establish that information is current. Status/select schemas
-also produce server-side query filters, with eligibility checked again on the
-fresh page response. A schema-declared property missing from a row is an error,
-not an implicit statusless source.
+Open statuses default to `Published`, `Not started`, `In progress`, `Waiting`,
+`Planned`, `Hold`, `On hold`, and `To do`. Tasks, projects, and timeline items
+also accept `Done`, `Completed`, and `Complete` as completed statuses. Other
+kinds continue to exclude completed, draft, in-review, and outdated content.
+Unknown or empty statuses and archived or trashed pages are excluded. Status
+matching ignores case and treats hyphens and underscores as spaces.
+
+Set `eligible_statuses` or `completed_statuses` on a source policy to replace the
+corresponding default list. Normalized metadata includes `record_status` and
+`record_state` (`open` or `completed`). Both are null for statusless sources,
+which use the `implicit_active` lifecycle policy. Status and select schemas
+produce server-side query filters using the source policy kind or the schema's
+title-property name. The connector checks eligibility again on the fresh page.
+A row missing a schema-declared property raises an error.
 
 Selected facts are stored under `metadata.properties` and rendered into a
 `Record properties` section, so property-only records can be searched later.
@@ -165,15 +171,15 @@ installed backend environment:
 
 ```bash
 python -m pytest tests/unit
-python scripts/preview_notion_fixture.py
-python scripts/preview_notion_fixture.py --status Draft
-python scripts/preview_notion_fixture.py --status Completed
+python -m scripts.preview_notion_fixture
+python -m scripts.preview_notion_fixture --status Draft
+python -m scripts.preview_notion_fixture --status Completed
 ```
 
 The preview uses only synthetic JSON responses through `httpx.MockTransport`.
-The default produces one normalized task with body and property evidence; the
-other commands produce zero documents and a skip reason. These fixtures mirror
-observed workspace shapes but contain no copied organizational records.
+The default produces one open task with body and property evidence. The draft
+example produces zero documents and a skip reason. The completed example
+produces one completed task. The fixtures use synthetic records.
 
 ### Checkpoint 2: cleanup and chunking
 
@@ -184,7 +190,12 @@ are removed only when they have no meaningful children. Exact known task/project
 template paragraphs and empty placeholder blocks are removed; code and quoted
 text are preserved. To keep exact template phrases in a particular source, set
 `remove_template_placeholders: false` in that source's policy. Cleanup counts and
-its version are recorded under `metadata.notion_cleanup`.
+its version are recorded under `metadata.notion_cleanup`. Set
+`allow_unextracted_attachments: true` in a source policy to index its text with
+`[Attachment not extracted: <name>]` markers for file and media blocks. Cleanup
+metadata records the count and names. Each marker also has an
+`attachment_not_extracted` entry in `metadata.extraction_warnings`. Attachment
+URLs and query strings are omitted from these markers and warnings.
 
 `DocumentSection` now has optional `section_reference` and a `kind` distinguishing
 body content from generated property evidence. `markdown:lines:start-end` refers
@@ -195,8 +206,11 @@ page numbers, and these selectors; citations still use the canonical document UR
 
 `app.ingestion.chunking.DocumentChunker` emits validated `DocumentChunk` objects
 with source identity/URL, ordered indexes, evidence text, source references,
-token counts, hashes, tokenizer, and strategy version. Title, configured source
-path, and available meeting/record date are included in the counted text.
+token counts, hashes, tokenizer, and strategy version. The `heading-first-v2`
+prefix includes the title, configured source path, and document type. The last
+edit timestamp stays in document metadata. Tasks, projects, and timeline items
+with a status include `Status: <status> (<state>)`. Available meeting or record
+dates follow these fields. All prefix lines count toward the token limits.
 
 Default `ChunkingConfig` values:
 
@@ -233,17 +247,18 @@ python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
 Then inspect the synthetic examples from `backend/`:
 
 ```bash
-python scripts/preview_notion_fixture.py --example task --chunks-only
-python scripts/preview_notion_fixture.py --example meeting --chunks-only
-python scripts/preview_notion_fixture.py --example technical --chunks-only
-python scripts/preview_notion_fixture.py --status Draft --chunks-only
+python -m scripts.preview_notion_fixture --example task --chunks-only
+python -m scripts.preview_notion_fixture --example meeting --chunks-only
+python -m scripts.preview_notion_fixture --example technical --chunks-only
+python -m scripts.preview_notion_fixture --status Draft --chunks-only
 python -m pytest tests/unit tests/e2e
 ```
 
 Omit `--chunks-only` to see the normalized sections and cleanup counts beside the
-chunks. All examples use mock HTTP responses and synthetic content. Real media
-attachments, unresolved unknown blocks, or unbalanced containers raise extraction
-errors: attachment text/OCR and structured-block fallback are not implemented.
+chunks. All examples use mock HTTP responses and synthetic content. File and media
+attachments raise an extraction error by default. Unresolved unknown blocks and
+unbalanced containers raise errors regardless of attachment policy. Attachment
+text and OCR extraction require a separate ingestion path.
 Live validation is checkpoint 3, following user review of this checkpoint.
 
 Implementation references:
@@ -275,16 +290,18 @@ that read-only integration. Keep the token out of source control and chat.
 From `backend/`, replacing `APPROVED_PAGE_UUID` with the explicitly approved ID:
 
 ```bash
-python scripts/check_notion_live.py --page-id APPROVED_PAGE_UUID --preflight
-python scripts/check_notion_live.py --page-id APPROVED_PAGE_UUID --document-kind meeting_note --repeat
+python -m scripts.check_notion_live --page-id APPROVED_PAGE_UUID --preflight
+python -m scripts.check_notion_live --page-id APPROVED_PAGE_UUID \
+  --document-kind meeting_note --repeat
 ```
 
 Preflight performs no network I/O. The live command reads only the selected page
-and any unknown subtrees returned by its Markdown response. It reports counts,
-fixed validation results, cleanup statistics, and sanitized error categories;
-it does not print the page title/body, people, raw properties, or API error
-messages. Exit code 0 means ready/passed; 2 means blocked, excluded, failed, or
-inconclusive because the source changed between reads. Mock tests cover the
+and any unknown subtrees returned by its Markdown response. It reports counts
+by record state, fixed validation results, cleanup totals, and sanitized error
+categories. Its output omits page content, attachment names, people, raw
+properties, and API error messages. Exit code 0 means ready or passed. Exit code
+2 means blocked, excluded, failed, or inconclusive because the source changed
+between reads. Mock tests cover the
 diagnostic itself; `python -m pytest tests/unit tests/e2e` never invokes live Notion.
 
 That initial pilot validated one page. The bounded database tests below extend
@@ -299,9 +316,10 @@ An unfiltered sample includes inactive metadata so the test can verify that
 fresh lifecycle checks exclude records before any Markdown request.
 
 ```bash
-python scripts/check_notion_live.py --data-source-id APPROVED_DATA_SOURCE_UUID --preflight
-python scripts/check_notion_live.py --data-source-id APPROVED_DATA_SOURCE_UUID --limit 5 --repeat
-python scripts/check_notion_live.py --data-source-id APPROVED_DATA_SOURCE_UUID --limit 5 --eligible-only --repeat
+python -m scripts.check_notion_live --data-source-id APPROVED_DATA_SOURCE_UUID --preflight
+python -m scripts.check_notion_live --data-source-id APPROVED_DATA_SOURCE_UUID --limit 5 --repeat
+python -m scripts.check_notion_live --data-source-id APPROVED_DATA_SOURCE_UUID \
+  --limit 5 --eligible-only --repeat
 ```
 
 The ID must be in `NOTION_ALLOWED_DATA_SOURCE_IDS` and shared with the backend
@@ -333,14 +351,16 @@ The live diagnostic intentionally prints no chunk text. To explicitly export
 approved real content for human review, use a Git-ignored local directory:
 
 ```bash
-python scripts/export_notion_chunks.py --data-source-id APPROVED_DATA_SOURCE_UUID --output-dir .local/notion-review
+python -m scripts.export_notion_chunks --data-source-id APPROVED_DATA_SOURCE_UUID \
+  --output-dir .local/notion-review
 ```
 
 Repeat `--data-source-id` to select additional approved sources (maximum four).
 The exporter samples at most five eligible records per source, uses configured
 source policies, and produces `chunks.md` plus `chunks.json`. Markdown shows the
 exact chunk text, source URLs, references, and token counts; JSON also includes
-normalized document sections. Optional repeated `--expected-page-id` arguments
+normalized document sections. The console reports state counts and output paths.
+Optional repeated `--expected-page-id` arguments
 require the sample to match a known record set before any review files are written.
 
 These are refreshed live snapshots, not archived copies of earlier in-memory

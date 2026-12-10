@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-
 
 DocumentKind = Literal[
     "announcement", "meeting_note", "task", "project", "technical_doc", "timeline_item", "hub"
@@ -31,7 +30,16 @@ PROPERTY_ALIASES: dict[str, tuple[str, ...]] = {
     "assignees": ("assignee", "assignees", "assigned to", "assign"),
     "attendees": ("attendees",),
 }
-ACTIVE_STATUSES = frozenset({"published", "not started", "in progress", "waiting"})
+ACTIVE_STATUSES = frozenset({
+    "published", "not started", "in progress", "waiting", "planned", "hold", "on hold", "to do",
+})
+COMPLETED_STATUSES = frozenset({"done", "completed", "complete"})
+RECORD_KINDS = frozenset({"task", "project", "timeline_item"})
+INACTIVE_DOCUMENT_STATUSES = COMPLETED_STATUSES | {"draft", "in review", "outdated"}
+
+
+def normalized_status(value: str) -> str:
+    return " ".join(value.casefold().replace("_", " ").replace("-", " ").split())
 
 
 class NotionSourcePolicy(BaseModel):
@@ -48,6 +56,14 @@ class NotionSourcePolicy(BaseModel):
     ancestor_path: tuple[str, ...] = ()
     property_overrides: dict[PropertyField, str] = Field(default_factory=dict)
     remove_template_placeholders: bool = True
+    eligible_statuses: tuple[str, ...] | None = None
+    completed_statuses: tuple[str, ...] | None = None
+    allow_unextracted_attachments: bool = False
+
+    @field_validator("eligible_statuses", "completed_statuses")
+    @classmethod
+    def normalize_statuses(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        return tuple(map(normalized_status, value)) if value is not None else None
 
     @field_validator("ancestor_path")
     @classmethod
@@ -66,10 +82,6 @@ class NotionSourcePolicy(BaseModel):
 
 class NotionPropertyError(ValueError):
     """Malformed or ambiguous properties must not silently lose evidence."""
-
-
-def normalized_status(value: str) -> str:
-    return " ".join(value.casefold().replace("_", " ").replace("-", " ").split())
 
 
 def properties_of(page: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -110,6 +122,35 @@ def find_property(
     return matches[0] if matches else None
 
 
+def record_state(
+    status: str | None, document_kind: DocumentKind, policy: NotionSourcePolicy,
+) -> Literal["completed", "open"] | None:
+    if not status:
+        return None
+    completed = (
+        COMPLETED_STATUSES if policy.completed_statuses is None else policy.completed_statuses
+    )
+    if document_kind in RECORD_KINDS:
+        if status in completed:
+            return "completed"
+    elif status in completed or status in INACTIVE_DOCUMENT_STATUSES:
+        return None
+    eligible = ACTIVE_STATUSES if policy.eligible_statuses is None else policy.eligible_statuses
+    return "open" if status in eligible else None
+
+
+def record_state_counts(states: Iterable[object]) -> dict[str, int]:
+    counts = dict.fromkeys(("open", "completed", "statusless"), 0)
+    for state in states:
+        if state == "open":
+            counts["open"] += 1
+        elif state == "completed":
+            counts["completed"] += 1
+        elif state is None:
+            counts["statusless"] += 1
+    return counts
+
+
 def lifecycle_reason(page: Mapping[str, Any], policy: NotionSourcePolicy) -> str | None:
     """Return an exclusion reason; a declared-but-empty status is excluded."""
 
@@ -123,7 +164,9 @@ def lifecycle_reason(page: Mapping[str, Any], policy: NotionSourcePolicy) -> str
     if status_property is None:
         return None
     value = property_value(status_property[1])
-    if not isinstance(value, str) or normalized_status(value) not in ACTIVE_STATUSES:
+    if not isinstance(value, str) or record_state(
+        normalized_status(value), infer_document_kind(page, policy), policy,
+    ) is None:
         return "unpublished_or_inactive_status"
     return None
 
@@ -143,11 +186,12 @@ def lifecycle_query_filter(
     settings = status[1].get(kind)
     if not isinstance(settings, Mapping) or not isinstance(settings.get("options"), list):
         raise NotionPropertyError("Notion status schema omitted its options")
+    document_kind = infer_document_kind(schema, policy)
     conditions = [
         {"property": status[1].get("id", status[0]), kind: {"equals": option["name"]}}
         for option in settings["options"]
         if isinstance(option, Mapping) and isinstance(option.get("name"), str)
-        and normalized_status(option["name"]) in ACTIVE_STATUSES
+        and record_state(normalized_status(option["name"]), document_kind, policy) is not None
     ]
     if not conditions:
         return None

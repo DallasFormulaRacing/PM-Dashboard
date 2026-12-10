@@ -1,8 +1,8 @@
 """Contract tests for the allowlist-enforcing Notion connector."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,6 @@ from app.connectors.notion import (
     NotionSourceNotAllowedError,
 )
 from app.domain.documents import NormalizedDocument
-
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[1] / "fixtures" / "notion"
 PAGE_ID = "11111111-1111-4111-8111-111111111111"
@@ -62,7 +61,12 @@ def make_connector(
 def test_approved_page_normalizes_to_saved_fixture() -> None:
     page_response = load_fixture("page_response.json")
     markdown_response = load_fixture("markdown_response.json")
-    expected = NormalizedDocument.model_validate(load_fixture("announcement.json"))
+    snapshot = load_fixture("announcement.json")
+    snapshot["metadata"].update(record_status=None, record_state=None, extraction_warnings=[])
+    snapshot["metadata"]["notion_cleanup"].update(
+        unextracted_attachment_count=0, unextracted_attachment_names=[],
+    )
+    expected = NormalizedDocument.model_validate(snapshot)
     observed_requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

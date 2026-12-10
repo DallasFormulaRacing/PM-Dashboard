@@ -3,32 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import random
+import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-import random
-import re
-from typing import Any
+from typing import Any, Self
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 import httpx
 
 from app.config import Settings, get_settings
-from app.domain.documents import DocumentSection, NormalizedDocument
-from app.ingestion.notion_markdown import MarkdownExtractionError, clean_notion_markdown
 from app.connectors.notion_properties import (
     PROPERTY_ALIASES,
     NotionPropertyError,
     NotionSourcePolicy,
     find_property,
     infer_document_kind,
-    lifecycle_reason,
     lifecycle_query_filter,
+    lifecycle_reason,
     normalize_properties,
     property_summary,
+    record_state,
 )
-
+from app.domain.documents import DocumentSection, NormalizedDocument
+from app.ingestion.notion_markdown import MarkdownExtractionError, clean_notion_markdown
 
 NOTION_API_BASE_URL = "https://api.notion.com"
 DEFAULT_NOTION_API_VERSION = "2026-03-11"
@@ -219,7 +219,7 @@ class NotionConnector:
         self._client = client or httpx.AsyncClient()
         self._owns_client = client is None
 
-    async def __aenter__(self) -> NotionConnector:
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -270,7 +270,12 @@ class NotionConnector:
 
             replaced = False
 
-            def replace_unknown(match: re.Match[str]) -> str:
+            def replace_unknown(
+                match: re.Match[str],
+                *,
+                block_id: str = block_id,
+                subtree: _MarkdownPayload = subtree,
+            ) -> str:
                 nonlocal replaced
                 attribute = re.search(r'''\burl=(["'])(.*?)\1''', match[0])
                 if attribute:
@@ -505,6 +510,7 @@ class NotionConnector:
             cleanup = clean_notion_markdown(
                 markdown_result.markdown,
                 remove_template_placeholders=policy.remove_template_placeholders,
+                allow_unextracted_attachments=policy.allow_unextracted_attachments,
             )
         except MarkdownExtractionError as error:
             raise NotionResponseError(str(error)) from error
@@ -525,8 +531,11 @@ class NotionConnector:
 
         last_edited_time = _required_datetime(page, "last_edited_time")
         created_time = _optional_datetime(page.get("created_time"))
+        status = normalized_properties.get("status")
         metadata: dict[str, Any] = {
             "document_kind": document_kind,
+            "record_status": status,
+            "record_state": record_state(status, document_kind, policy),
             "parent_type": parent_type,
             "parent_id": parent_id,
             "data_source_id": data_source_id,
@@ -542,6 +551,10 @@ class NotionConnector:
             ),
             "properties": normalized_properties,
             "notion_cleanup": cleanup.metadata(),
+            "extraction_warnings": [
+                {"kind": "attachment_not_extracted", "name": name}
+                for name in cleanup.unextracted_attachment_names
+            ],
             "notion_created_time": created_time.isoformat() if created_time else None,
             "notion_archived": bool(page.get("archived", False)),
             "notion_in_trash": bool(page.get("in_trash", False)),
@@ -844,7 +857,7 @@ def _optional_datetime(value: object) -> datetime | None:
     if not isinstance(value, str):
         raise NotionResponseError("Notion page returned a malformed timestamp")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as error:
         raise NotionResponseError("Notion page returned a malformed timestamp") from error
     if parsed.tzinfo is None or parsed.utcoffset() is None:

@@ -3,15 +3,15 @@
 import asyncio
 import importlib.util
 import json
-from pathlib import Path
 import stat
+import sys
+from pathlib import Path
 
 import pytest
 
 from app.config import Settings
 from app.domain.documents import DocumentSection, NormalizedDocument
 from app.ingestion.chunking import DocumentChunker
-
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/export_notion_chunks.py"
 SPEC = importlib.util.spec_from_file_location("notion_review_export", SCRIPT)
@@ -84,3 +84,25 @@ def test_export_requires_approved_sources_before_network(monkeypatch):
                 set(),
             )
         )
+
+
+def test_export_cli_reports_state_counts_without_printing_document_text(
+    monkeypatch, tmp_path, capsys,
+):
+    item = synthetic_document()
+    item["document"]["metadata"]["record_state"] = "completed"
+
+    async def collect(*args):
+        return [item]
+
+    target = tmp_path / "review"
+    monkeypatch.setattr(exporter, "collect_review", collect)
+    monkeypatch.setattr(exporter, "Settings", lambda: None)
+    monkeypatch.setattr(sys, "argv", [
+        str(SCRIPT), "--data-source-id", "synthetic", "--output-dir", str(target),
+    ])
+    assert exporter.main() == 0
+    output = capsys.readouterr().out
+    assert "Literal fixture content" not in output
+    assert json.loads(output)["record_state_counts"] == {"open": 0, "completed": 1, "statusless": 0}
+    assert "Literal fixture content" in (target / "chunks.md").read_text()

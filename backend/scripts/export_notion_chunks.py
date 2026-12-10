@@ -8,13 +8,17 @@ import argparse
 import asyncio
 import json
 import os
-from pathlib import Path
 import re
+from pathlib import Path
 from uuid import UUID
 
 from app.config import Settings
 from app.connectors.notion import NotionConnector
-from app.connectors.notion_properties import NotionSourcePolicy, lifecycle_query_filter
+from app.connectors.notion_properties import (
+    NotionSourcePolicy,
+    lifecycle_query_filter,
+    record_state_counts,
+)
 from app.ingestion.chunking import DocumentChunker
 
 
@@ -140,6 +144,7 @@ async def collect_review(
             if not chunks or any(
                 chunk.token_count != chunker.count_tokens(chunk.content)
                 or chunk.token_count > chunker.config.max_tokens
+                or chunk.chunking_version != chunker.version
                 for chunk in chunks
             ):
                 raise ValueError("Chunk validation failed; no review files were written")
@@ -165,7 +170,7 @@ def main() -> int:
         expected = {str(UUID(value)) for value in args.expected_page_id}
         documents = asyncio.run(collect_review(Settings(), args.data_source_id, expected))
         save_review(args.output_dir, documents)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - Keep provider and validation details out of logs.
         # Exported content stays in files; API/validation messages stay out of logs.
         print(json.dumps({"status": "failed", "error_type": type(error).__name__}))
         return 2
@@ -174,6 +179,9 @@ def main() -> int:
             {
                 "status": "exported",
                 "records": len(documents),
+                "record_state_counts": record_state_counts(
+                    doc["document"]["metadata"].get("record_state") for doc in documents
+                ),
                 "chunks": sum(len(doc["chunks"]) for doc in documents),
                 "markdown": str(args.output_dir.resolve() / "chunks.md"),
                 "json": str(args.output_dir.resolve() / "chunks.json"),

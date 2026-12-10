@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 import tiktoken
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.connectors.notion_properties import RECORD_KINDS
 from app.domain.chunks import ChunkReference, DocumentChunk
 from app.domain.documents import DocumentSection, NormalizedDocument
 from app.ingestion.notion_markdown import MarkdownExtractionError, markdown_blocks
@@ -39,7 +41,7 @@ class ChunkingError(ValueError):
 class DocumentChunker:
     """Local tokenizer only; no provider API calls or database writes."""
 
-    version = "heading-first-v1"
+    version = "heading-first-v2"
 
     def __init__(self, config: ChunkingConfig | None = None) -> None:
         self.config = config or ChunkingConfig()
@@ -50,12 +52,23 @@ class DocumentChunker:
         return len(self.encoding.encode(text, disallowed_special=()))
 
     def chunk_document(self, document: NormalizedDocument) -> list[DocumentChunk]:
-        if document.metadata.get("document_kind") == "hub":
+        raw_kind = document.metadata.get("document_kind")
+        kind = raw_kind if isinstance(raw_kind, str) else None
+        if kind == "hub":
             return []
         context = [f"Title: {document.title}"]
         path = document.metadata.get("ancestor_path")
         if isinstance(path, list) and path and all(isinstance(part, str) for part in path):
             context.append("Source path: " + " > ".join(path))
+        if kind:
+            context.append("Document type: " + kind.replace("_", " "))
+        status = document.metadata.get("record_status")
+        state = document.metadata.get("record_state")
+        if kind in RECORD_KINDS and isinstance(status, str) and status:
+            if state in ("completed", "open"):
+                context.append(f"Status: {status} ({state})")
+            else:
+                context.append(f"Status: {status}")
         properties = document.metadata.get("properties")
         date = properties.get("date") if isinstance(properties, dict) else None
         if isinstance(date, dict) and isinstance(date.get("start"), str):
@@ -120,7 +133,6 @@ class DocumentChunker:
             )
 
         whole = prefix + "\n\n".join(render(section, section.text) for section in document.sections)
-        kind = document.metadata.get("document_kind")
         compact_limit = (
             self.config.announcement_tokens
             if kind == "announcement"
@@ -137,12 +149,17 @@ class DocumentChunker:
         for index, section in enumerate(document.sections):
             heading = render(section, "")
 
-            def fits(text: str, limit: int) -> bool:
+            def fits(text: str, limit: int, *, section: DocumentSection = section) -> bool:
                 return self.count_tokens(prefix + render(section, text)) <= limit
 
             pending: list[str] = []
 
-            def flush() -> None:
+            def flush(
+                *,
+                section: DocumentSection = section,
+                pending: list[str] = pending,
+                index: int = index,
+            ) -> None:
                 if pending:
                     emit(prefix + render(section, "\n\n".join(pending)), [index])
                     pending.clear()
@@ -234,7 +251,7 @@ class DocumentChunker:
         if text.lstrip().startswith("<table"):
             matches = list(re.finditer(r"<tr\b[^>]*>.*?</tr>", text, re.DOTALL))
             if not matches or any(
-                text[a.end() : b.start()].strip() for a, b in zip(matches, matches[1:])
+                text[a.end() : b.start()].strip() for a, b in itertools.pairwise(matches)
             ):
                 raise ChunkingError("Cannot identify intact Notion table rows")
             header = [text[: matches[0].start()].strip()]

@@ -11,7 +11,6 @@ import pytest
 from app.config import Settings
 from app.connectors.notion import NotionConnector
 
-
 BACKEND = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
     "notion_live_check", BACKEND / "scripts/check_notion_live.py"
@@ -96,6 +95,8 @@ def test_smoke_check_reports_counts_and_checks_without_content_or_credentials(mo
     assert report["section_references_verified"] is True
     assert report["section_count"] == 2
     assert report["chunk_count"] == 2
+    assert report["chunking_version"] == "heading-first-v2"
+    assert report["record_state_counts"] == {"open": 0, "completed": 0, "statusless": 1}
     assert len(calls) == 4
     assert all(value <= 700 for value in report["token_counts"])
     serialized = json.dumps(report)
@@ -148,14 +149,18 @@ ROW_ID = "44444444-4444-4444-8444-444444444444"
 INACTIVE_ID = "77777777-7777-4777-8777-777777777777"
 
 
-def install_source_transport(monkeypatch, *, incomplete=False, extra=False, attachment=False):
+def install_source_transport(
+    monkeypatch, *, incomplete=False, extra=False, attachment=False, completed=False,
+):
     from copy import deepcopy
 
     fixtures = BACKEND / "tests/fixtures/notion"
     active = json.loads((fixtures / "task_page_response.json").read_text())
     inactive = deepcopy(active)
     inactive["id"] = INACTIVE_ID
-    inactive["properties"]["Status"]["status"]["name"] = "Completed"
+    inactive["properties"]["Status"]["status"]["name"] = "Draft"
+    if completed:
+        active["properties"]["Status"]["status"]["name"] = "Completed"
     calls = []
 
     def handler(request):
@@ -258,6 +263,21 @@ def test_failed_record_is_reported_without_weakening_attachment_checks(monkeypat
     assert "private.pdf" not in json.dumps(report)
 
 
+def test_opted_in_attachment_reports_counts_without_filenames(monkeypatch):
+    install_source_transport(monkeypatch, attachment=True, completed=True)
+    configured = settings(
+        sources=[SOURCE_ID],
+        policies={SOURCE_ID: {"allow_unextracted_attachments": True}},
+    )
+    report = asyncio.run(live.run_data_source_check(configured, SOURCE_ID))
+    assert report["status"] == "passed"
+    assert report["record_state_counts"] == {"open": 0, "completed": 1, "statusless": 0}
+    row = report["records"][0]
+    assert row["cleanup"]["unextracted_attachment_count"] == 1
+    assert row["extraction_warning_count"] == 1
+    assert "private.pdf" not in json.dumps(report)
+
+
 def test_incomplete_source_query_does_not_fetch_any_page_bodies(monkeypatch):
     calls = install_source_transport(monkeypatch, incomplete=True)
     report = asyncio.run(live.run_data_source_check(settings(sources=[SOURCE_ID]), SOURCE_ID))
@@ -284,9 +304,10 @@ def test_eligible_sample_uses_shared_status_filter_and_rechecks_each_row(monkeyp
             {"property": "state", "status": {"equals": "Not Started"}},
             {"property": "state", "status": {"equals": "In Progress"}},
             {"property": "state", "status": {"equals": "Waiting"}},
+            {"property": "state", "status": {"equals": "Completed"}},
         ]
     }
-    # The mock intentionally returns a completed row despite the server filter.
+    # The mock intentionally returns a draft row despite the server filter.
     assert report["excluded_records"] == 1
     assert report["records"][1]["excluded_before_body_verified"] is True
 

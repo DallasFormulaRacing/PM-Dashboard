@@ -4,13 +4,16 @@ Parse source spans without rendering HTML or following links. CommonMark handles
 code, lists and pipe tables; Notion containers remain indivisible blocks.
 """
 
-from dataclasses import dataclass
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from html import unescape
+from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import StateInline, html_inline, image
 
 from app.domain.documents import DocumentSection
-
 
 PARSER = MarkdownIt("commonmark").enable("table")
 PROTECTED = re.compile(
@@ -19,8 +22,16 @@ PROTECTED = re.compile(
 LAYOUT = re.compile(r"^<(\/?)(columns|column)\b[^>]*>\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 EMPTY_ITEM = re.compile(r"\s*(?:[-+*]|\d+[.)])\s*(?:\[[ xX]\])?\s*")
-EMPTY_BLOCK = re.compile(r"<(?:p|empty-block|pdf|image|audio|video|file)\s*/>")
-MEDIA = re.compile(r"<(?:pdf|image|audio|video|file)\b[^>]*(?:src|source)=|!\[[^\]]*\]\(")
+EMPTY_BLOCK = re.compile(r"<(?:p|empty-block)\s*/>")
+EMPTY_MEDIA = re.compile(r"<(?:pdf|img|image|audio|video|file|embed)\s*/>", re.IGNORECASE)
+MEDIA_TAG = re.compile(r"<(/?)(pdf|img|image|audio|video|file|embed)(?=[\s/>])", re.IGNORECASE)
+UNKNOWN = re.compile(r"<unknown\b", re.IGNORECASE)
+MEDIA = re.compile(
+    r"<(?:pdf|image|audio|video|file|embed)\b[^>]*(?:src|source)=|!\[[^\]]*\]\(|<img\b",
+    re.IGNORECASE,
+)
+ATTACHMENT_ERROR = "Attachment/media content requires a separate approved extraction step"
+HTML_ATTRIBUTE = re.compile(r"""([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 PLACEHOLDERS = frozenset(
     {
         "Provide an overview of the task and related details.",
@@ -49,14 +60,114 @@ class MarkdownCleanupResult:
     removed_placeholders: int
     removed_empty_items: int
     removed_empty_blocks: int
+    unextracted_attachment_names: tuple[str, ...] = ()
 
-    def metadata(self) -> dict[str, str | int]:
+    def metadata(self) -> dict[str, str | int | list[str]]:
         return {
             "version": "notion-cleanup-v1",
             "removed_placeholders": self.removed_placeholders,
             "removed_empty_items": self.removed_empty_items,
             "removed_empty_blocks": self.removed_empty_blocks,
+            "unextracted_attachment_count": len(self.unextracted_attachment_names),
+            "unextracted_attachment_names": list(self.unextracted_attachment_names),
         }
+
+
+def _track_span(rule: Callable[[StateInline, bool], bool]) -> Callable[[StateInline, bool], bool]:
+    def parse(state: StateInline, silent: bool) -> bool:
+        start = state.pos
+        matched = rule(state, silent)
+        if matched and not silent:
+            state.tokens[-1].meta["source_span"] = (start, state.pos)
+        return matched
+
+    return parse
+
+
+MEDIA_PARSER = MarkdownIt("commonmark")
+MEDIA_PARSER.inline.ruler.at("image", _track_span(image))
+MEDIA_PARSER.inline.ruler.at("html_inline", _track_span(html_inline))
+
+
+def _attachment_name(value: str) -> str:
+    # Strip URL parameters both before and after decoding, then keep only a basename.
+    try:
+        url = urlsplit(unescape(value).strip())
+    except ValueError:
+        return ""
+    if url.scheme == "data":
+        return "unnamed"
+    path = re.split(r"[?#]", unquote(url.path), maxsplit=1)[0].replace("\\", "/")
+    name = path.rsplit("/", 1)[-1]
+    name = re.sub(r"[\[\]<>|`\x00-\x1f\x7f]", " ", name)
+    return " ".join(name.split())
+
+
+def _tag_attachment_name(tag: str, name_end: int) -> str:
+    attributes = {
+        name.casefold(): double or single or bare
+        for name, double, single, bare in HTML_ATTRIBUTE.findall(tag[name_end:])
+    }
+    for field in ("filename", "name", "file-name", "src", "source", "url", "href"):
+        name = _attachment_name(attributes.get(field, ""))
+        if name:
+            return name
+    return "unnamed"
+
+
+def _replace_attachments(
+    text: str, *, allow: bool, separate_lines: bool,
+) -> tuple[str, list[str]]:
+    # Inline parsing ignores escapes and code spans while keeping exact replacement offsets.
+    tokens = MEDIA_PARSER.parseInline(text)[0].children or []
+    spans: dict[int, tuple[int, str | None]] = {}
+    unclosed: dict[str, list[int]] = {}
+    for token in tokens:
+        if token.type == "image":
+            start, end = token.meta["source_span"]
+            spans[start] = (end, _attachment_name(token.attrGet("src") or "") or "unnamed")
+            continue
+        if token.type != "html_inline":
+            continue
+        if UNKNOWN.match(token.content):
+            raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
+        match = MEDIA_TAG.match(token.content)
+        if not match:
+            continue
+        start, end = token.meta["source_span"]
+        closing, tag = match[1], match[2].casefold()
+        if closing:
+            if unclosed.get(tag):
+                opening = unclosed[tag].pop()
+                spans[opening] = (end, spans[opening][1])
+        elif EMPTY_MEDIA.fullmatch(token.content):
+            spans[start] = (end, None)
+        else:
+            spans[start] = (end, _tag_attachment_name(token.content, match.end()))
+            if tag != "img" and not token.content.endswith("/>"):
+                unclosed.setdefault(tag, []).append(start)
+
+    parts: list[str] = []
+    names: list[str] = []
+    cursor = 0
+    for start, (end, name) in sorted(spans.items()):
+        if start < cursor:
+            continue
+        parts.append(text[cursor:start])
+        if name is not None:
+            if not allow:
+                raise MarkdownExtractionError(ATTACHMENT_ERROR)
+            names.append(name)
+            marker = f"[Attachment not extracted: {name}]"
+            parts.append(f"\n{marker}\n" if separate_lines else marker)
+        cursor = end
+    parts.append(text[cursor:])
+    remaining = "".join(parts)
+    if UNKNOWN.search(remaining):
+        raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
+    if MEDIA.search(remaining):
+        raise MarkdownExtractionError(ATTACHMENT_ERROR)
+    return remaining, names
 
 
 def _flatten_layout(lines: list[str]) -> list[str]:
@@ -215,6 +326,7 @@ def clean_notion_markdown(
     markdown: str,
     *,
     remove_template_placeholders: bool = True,
+    allow_unextracted_attachments: bool = False,
 ) -> MarkdownCleanupResult:
     lines = _flatten_layout(markdown.splitlines())
     sections: list[DocumentSection] = []
@@ -222,6 +334,7 @@ def clean_notion_markdown(
     body: list[str] = []
     first_line = last_line = 0
     removed_placeholders = removed_items = removed_blocks = 0
+    attachment_names: list[str] = []
 
     def flush() -> None:
         if body:
@@ -237,33 +350,30 @@ def clean_notion_markdown(
     for block in markdown_blocks("\n".join(lines)):
         if block.kind == "heading":
             flush()
+            heading, names = _replace_attachments(
+                block.heading, allow=allow_unextracted_attachments, separate_lines=False,
+            )
+            attachment_names.extend(names)
             headings = {
                 level: title for level, title in headings.items() if level < block.heading_level
             }
-            headings[block.heading_level] = block.heading
+            if heading.strip():
+                headings[block.heading_level] = heading
             continue
         if block.kind == "divider":
             removed_blocks += 1
             continue
         text = block.text
         if block.kind != "code":
-            probe = text
-            has_image = False
-            if block.kind == "prose":
-                children = PARSER.parseInline(text)[0].children or []
-                probe = "\n".join(
-                    child.content for child in children if child.type == "html_inline"
-                )
-                has_image = any(child.type == "image" for child in children)
-            if re.search(r"<unknown\b", probe):
-                raise MarkdownExtractionError("Unresolved Notion block remains in Markdown")
-            if has_image or MEDIA.search(probe):
-                raise MarkdownExtractionError(
-                    "Attachment/media content requires a separate approved extraction step"
-                )
-            if EMPTY_BLOCK.fullmatch(text.strip()):
+            if EMPTY_BLOCK.fullmatch(text.strip()) or EMPTY_MEDIA.fullmatch(text.strip()):
                 removed_blocks += 1
                 continue
+            text, names = _replace_attachments(
+                text,
+                allow=allow_unextracted_attachments,
+                separate_lines=block.kind == "prose",
+            )
+            attachment_names.extend(names)
             if (
                 block.kind == "prose"
                 and remove_template_placeholders
@@ -282,5 +392,6 @@ def clean_notion_markdown(
         body.append(text.strip("\n"))
     flush()
     return MarkdownCleanupResult(
-        tuple(sections), removed_placeholders, removed_items, removed_blocks
+        tuple(sections), removed_placeholders, removed_items, removed_blocks,
+        tuple(attachment_names),
     )
