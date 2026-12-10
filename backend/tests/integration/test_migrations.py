@@ -1,20 +1,20 @@
 """Integration coverage for the complete database migration contract."""
 
-from collections.abc import Iterator
 import os
-from pathlib import Path
 import subprocess
 import sys
+from collections.abc import Iterator
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
+import pytest
 from psycopg import sql
 from psycopg.errors import UniqueViolation
-import pytest
+from psycopg.types.json import Jsonb
 from sqlalchemy.engine import URL, make_url
 
 from app.config import get_settings
-
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_CONFIG = BACKEND_ROOT / "alembic.ini"
@@ -60,7 +60,9 @@ def migrated_database_url() -> Iterator[str]:
 
     try:
         rendered_url = test_url.render_as_string(hide_password=False)
-        _run_alembic(rendered_url, "upgrade", "head")
+        for _ in range(2):
+            _run_alembic(rendered_url, "upgrade", "head")
+            _run_alembic(rendered_url, "downgrade", "base")
         _run_alembic(rendered_url, "upgrade", "head")
         _run_alembic(rendered_url, "check")
         yield rendered_url
@@ -98,6 +100,7 @@ def test_migration_creates_expected_schema(migrated_database_url: str) -> None:
         ).fetchone()
 
     assert [row[0] for row in tables] == [
+        "answer_logs",
         "chunks",
         "documents",
         "source_registry",
@@ -161,13 +164,14 @@ def test_constraints_search_and_cascade(migrated_database_url: str) -> None:
                 token_count,
                 content_hash,
                 embedding_model,
-                embedding_version
+                embedding_version,
+                embedding_input_hash
             )
             VALUES
                 (%s, 0, 'Benefits enrollment closes Friday.', %s::vector,
-                 ARRAY['Benefits'], 5, 'chunk-hash-1', 'text-embedding-3-small', 'v1'),
+                 ARRAY['Benefits'], 5, 'chunk-hash-1', 'text-embedding-3-small', 'v1', 'input-1'),
                 (%s, 1, 'The office parking policy was updated.', %s::vector,
-                 ARRAY['Facilities'], 7, 'chunk-hash-2', 'text-embedding-3-small', 'v1')
+                 ARRAY['Facilities'], 7, 'chunk-hash-2', 'text-embedding-3-small', 'v1', 'input-2')
             """,
             (document_id, first_embedding, document_id, second_embedding),
         )
@@ -199,3 +203,53 @@ def test_constraints_search_and_cascade(migrated_database_url: str) -> None:
         ).fetchone()[0]
 
     assert remaining_chunks == 0
+
+
+def test_upgrade_preserves_legacy_documents_and_vectors(migrated_database_url: str) -> None:
+    url = make_url(migrated_database_url)
+    parameters = _psycopg_parameters(url, url.database or "")
+    _run_alembic(migrated_database_url, "downgrade", "0001")
+    with psycopg.connect(**parameters) as connection:
+        source_id = connection.execute(
+            """
+            INSERT INTO rag.source_registry (source, external_id, source_type)
+            VALUES ('notion', 'legacy-source', 'data_source')
+            RETURNING id
+            """
+        ).fetchone()[0]
+        document_id = connection.execute(
+            """
+            INSERT INTO rag.documents (
+                approved_via_source_id, source, external_id, title, content_hash, metadata
+            )
+            VALUES (%s, 'notion', 'legacy-doc', 'Legacy document', 'legacy-hash', %s)
+            RETURNING id
+            """,
+            (source_id, Jsonb({"data_source_id": "legacy-source"})),
+        ).fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO rag.chunks (
+                document_id, chunk_index, content, embedding, token_count,
+                content_hash, embedding_model, embedding_version
+            )
+            VALUES (%s, 0, 'Legacy text', %s::vector, 2, 'legacy-chunk', 'old-model', 'v1')
+            """,
+            (document_id, "[" + ",".join(["1"] + ["0"] * 1535) + "]"),
+        )
+
+    _run_alembic(migrated_database_url, "upgrade", "head")
+    with psycopg.connect(**parameters) as connection:
+        projected = connection.execute(
+            """
+            SELECT d.data_source_id, d.status, c.embedding_input_hash, c."references",
+                   vector_dims(c.embedding)
+            FROM rag.documents d
+            JOIN rag.chunks c ON c.document_id = d.id
+            WHERE d.id = %s
+            """,
+            (document_id,),
+        ).fetchone()
+        connection.execute("DELETE FROM rag.documents WHERE id = %s", (document_id,))
+        connection.execute("DELETE FROM rag.source_registry WHERE id = %s", (source_id,))
+    assert projected == ("legacy-source", "active", "", [], 1536)

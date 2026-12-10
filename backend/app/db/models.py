@@ -1,6 +1,6 @@
 """SQLAlchemy models for the RAG persistence schema."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
@@ -9,6 +9,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Computed,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
@@ -22,7 +23,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-
 
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_name)s",
@@ -88,10 +88,14 @@ class Document(Base):
     __table_args__ = (
         CheckConstraint("source IN ('notion', 'box')", name="source_valid"),
         CheckConstraint("status IN ('active', 'stale', 'deleted')", name="status_valid"),
+        CheckConstraint("record_state IN ('open', 'completed')", name="record_state_valid"),
         CheckConstraint("visibility IN ('shared', 'restricted')", name="visibility_valid"),
         UniqueConstraint("source", "external_id", name="uq_documents_source_external_id"),
         Index("ix_documents_status_visibility", "status", "visibility"),
         Index("ix_documents_source_status", "source", "status"),
+        Index("ix_documents_data_source_id", "data_source_id"),
+        Index("ix_documents_record_state", "record_state"),
+        Index("ix_documents_metadata", "metadata", postgresql_using="gin"),
         {"schema": "rag"},
     )
 
@@ -121,6 +125,19 @@ class Document(Base):
         nullable=False,
         server_default=text("'{}'::jsonb"),
     )
+    document_kind: Mapped[str | None] = mapped_column(Text)
+    record_status: Mapped[str | None] = mapped_column(Text)
+    record_state: Mapped[str | None] = mapped_column(Text)
+    data_source_id: Mapped[str | None] = mapped_column(Text)
+    ancestor_path: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    due_date: Mapped[date | None] = mapped_column(Date)
+    assignee_names: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    chunking_version: Mapped[str | None] = mapped_column(Text)
+    embedding_model: Mapped[str | None] = mapped_column(Text)
 
     approved_via: Mapped[SourceRegistry] = relationship(back_populates="documents")
     chunks: Mapped[list["Chunk"]] = relationship(
@@ -141,6 +158,7 @@ class Chunk(Base):
         UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_chunk_index"),
         Index("ix_chunks_document_id", "document_id"),
         Index("ix_chunks_text_search", "text_search", postgresql_using="gin"),
+        Index("ix_chunks_embedding_input_hash", "embedding_input_hash"),
         {"schema": "rag"},
     )
 
@@ -163,6 +181,10 @@ class Chunk(Base):
     content_hash: Mapped[str] = mapped_column(Text, nullable=False)
     embedding_model: Mapped[str] = mapped_column(Text, nullable=False)
     embedding_version: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_input_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    references: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     text_search: Mapped[Any] = mapped_column(
         TSVECTOR,
         Computed("to_tsvector('english'::regconfig, COALESCE(content, ''::text))", persisted=True),
@@ -195,6 +217,9 @@ class SyncRun(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source_registry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("rag.source_registry.id", ondelete="SET NULL")
+    )
     source: Mapped[str] = mapped_column(Text, nullable=False)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -208,3 +233,27 @@ class SyncRun(Base):
     documents_skipped: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     documents_failed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     error_summary: Mapped[str | None] = mapped_column(Text)
+
+
+class AnswerLog(Base):
+    """Answer diagnostics without raw question text."""
+
+    __tablename__ = "answer_logs"
+    __table_args__ = ({"schema": "rag"},)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    question_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    retrieved_chunk_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), nullable=False, server_default=text("'{}'::bigint[]")
+    )
+    cited_chunk_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), nullable=False, server_default=text("'{}'::bigint[]")
+    )
+    has_answer: Mapped[bool] = mapped_column(nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
