@@ -1,1 +1,15 @@
 .env
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+/backend/.local/
+.gitignore
+AGENTS.md
+rag-implementation-plan.md
+rag-design.md

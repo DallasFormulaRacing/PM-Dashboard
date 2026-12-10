@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "f1-rag-backend"
+version = "0.1.0"
+description = "Notion and Box knowledge-base RAG service"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "alembic==1.18.4",
+    "fastapi==0.166.0",
+    "httpx==0.28.1",
+    "markdown-it-py==2.2.0",
+    "pgvector==0.5.1",
+    "psycopg[binary]==3.3.6",
+    "pydantic==2.14.1",
+    "pydantic-settings==2.10.1",
+    "pypdf==7.0.1",
+    "pyyaml==6.0.4",
+    "python-docx==1.2.0",
+    "sqlalchemy==2.0.39",
+    "tiktoken==0.11.0",
+    "uvicorn==0.56.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "ruff==0.17.7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --tb=short"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+exclude = ["alembic*", "tests*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
