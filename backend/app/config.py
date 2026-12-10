@@ -88,7 +88,64 @@ class Settings(BaseSettings):
         validation_alias="BOX_REQUEST_TIMEOUT_SECONDS",
     )
 
-    @field_validator("box_allowed_file_ids", "box_allowed_extensions", mode="before")
+    # --- Model providers (see docs/rag-implementation-plan.md §3) ---
+    # Gemini free tier: Google may use free-tier inputs to improve its products (accepted
+    # by the user for testing, 2026-12-10). Use a paid key before real production use.
+    gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
+    gemini_api_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta",
+        validation_alias="GEMINI_API_BASE_URL",
+    )
+    gemini_requests_per_minute: int = Field(
+        default=60, gt=0, validation_alias="GEMINI_REQUESTS_PER_MINUTE",
+    )
+    model_request_timeout_seconds: float = Field(
+        default=60.0, gt=0, validation_alias="MODEL_REQUEST_TIMEOUT_SECONDS",
+    )
+    embedding_provider: Literal["gemini", "fake"] = Field(
+        default="gemini", validation_alias="EMBEDDING_PROVIDER",
+    )
+    embedding_model: str = Field(
+        default="gemini-embedding-001", validation_alias="EMBEDDING_MODEL",
+    )
+    # Must equal the rag.chunks.embedding column dimension (VECTOR(1536)).
+    embedding_dimensions: int = Field(default=1536, gt=0, validation_alias="EMBEDDING_DIMENSIONS")
+    llm_provider: Literal["gemini", "fake"] = Field(default="gemini", validation_alias="LLM_PROVIDER")
+    llm_model: str = Field(default="gemini-3.5-flash", validation_alias="LLM_MODEL")
+    # Tried in order when the primary model returns 429/503 (free tier is often overloaded).
+    llm_fallback_models: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["gemini-3.5-flash-lite"],
+        validation_alias="LLM_FALLBACK_MODELS",
+    )
+    llm_router_model: str = Field(
+        default="gemini-3.5-flash-lite", validation_alias="LLM_ROUTER_MODEL",
+    )
+    llm_judge_model: str = Field(default="gemini-3.5-flash", validation_alias="LLM_JUDGE_MODEL")
+
+    # --- Retrieval / generation ---
+    retrieval_mode: Literal["dense", "hybrid", "hybrid_listing"] = Field(
+        default="hybrid_listing", validation_alias="RETRIEVAL_MODE",
+    )
+    retrieval_top_k: int = Field(default=8, gt=0, validation_alias="RETRIEVAL_TOP_K")
+    retrieval_candidates: int = Field(default=30, gt=0, validation_alias="RETRIEVAL_CANDIDATES")
+    rrf_k: int = Field(default=60, gt=0, validation_alias="RRF_K")
+    max_chunks_per_document: int = Field(
+        default=3, gt=0, validation_alias="MAX_CHUNKS_PER_DOCUMENT",
+    )
+    listing_max_records: int = Field(default=40, gt=0, validation_alias="LISTING_MAX_RECORDS")
+    evidence_token_budget: int = Field(
+        default=6000, gt=0, validation_alias="EVIDENCE_TOKEN_BUDGET",
+    )
+    stale_after_days: int = Field(default=180, gt=0, validation_alias="STALE_AFTER_DAYS")
+
+    # --- API ---
+    # Protects /search and /documents. Unset => those routes are disabled (403).
+    admin_api_key: SecretStr | None = Field(default=None, validation_alias="ADMIN_API_KEY")
+    max_question_chars: int = Field(default=2000, gt=0, validation_alias="MAX_QUESTION_CHARS")
+
+    @field_validator(
+        "box_allowed_file_ids", "box_allowed_extensions", "llm_fallback_models", mode="before",
+    )
     @classmethod
     def split_comma_list(cls, value: object) -> object:
         """Accept `a,b,c` or a JSON list; blank entries are dropped."""
