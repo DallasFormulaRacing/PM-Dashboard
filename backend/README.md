@@ -452,3 +452,5 @@ then removes the disposable database. It does not modify `f1rag_local`.
 Evaluation runs that generate answers write diagnostics to `rag.answer_logs`
 in the configured local database. Retrieval-only runs and response cache hits
 skip answer generation.
+
+<!-- ci-test: 2026-12-21T21:35:51.9610602-06:00 -->
