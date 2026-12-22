@@ -3,7 +3,7 @@ name: Backend Docker CI
 on:
   push:
     branches:
-      - "ci/**"
+      - "main"
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yaml"
