@@ -39,6 +39,6 @@ jobs:
           file: ./backend/Dockerfile
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/pm-dashboard:backend-${{ steps.meta.outputs.short_sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/pm-dash-backend-${{ steps.meta.outputs.short_sha }}
           cache-from: type=gha,scope=pm-dashboard-backend
           cache-to: type=gha,mode=max,scope=pm-dashboard-backend
